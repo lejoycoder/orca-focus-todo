@@ -118,7 +118,20 @@ export interface ParsedNote {
 const ITEM = /^[-*+]\s+(?:\[([ xX])\](?:\s+|$))?(.*)$/
 const HEADING = /^#{1,6}\s+(.*?)\s*#*\s*$/
 /** The hidden part, wherever it is in the line: after the text, or at its end as first written. */
-const META = /\s*%%((?:\s*[^\s%]+)*)\s*%%/
+const META = /\s*%%((?:[^%]|%(?!%))*)%%/
+
+/** Percent-encode only whitespace, `%` and `#` so plain ASCII and Unicode bot names stay readable. */
+function encodeBotName(name: string): string {
+  return name.replace(/[\s%#]/g, (ch) => encodeURIComponent(ch))
+}
+
+function decodeBotName(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
 
 function parseMeta(text: string): Meta {
   const meta: Meta = {}
@@ -140,9 +153,9 @@ function parseMeta(text: string): Meta {
     } else if (key === 'color' && isHue(value)) {
       meta.color = value
     } else if (key === 'item') {
-      const match = /^([^#\s%]+)#([1-9]\d*)$/.exec(value)
+      const match = /^([^#\s]+)#([1-9]\d*)$/.exec(value)
       if (match) {
-        meta.item = { botName: match[1], itemNumber: Number(match[2]) }
+        meta.item = { botName: decodeBotName(match[1]), itemNumber: Number(match[2]) }
       }
     } else if (key === 'uid' && /^[^\s%]+$/.test(value)) {
       meta.uid = value
@@ -275,7 +288,7 @@ function fieldsOf(todo: Todo): string[] {
 /** One to-do as a list item: its first line, the hidden part and its fields, the rest indented under it. */
 export function renderItem(todo: Todo): string {
   const [first, ...rest] = todo.text.split('\n')
-  const safeBotName = todo.botItem ? todo.botItem.botName.replace(/[\s%#]+/g, '') : ''
+  const safeBotName = todo.botItem ? encodeBotName(todo.botItem.botName) : ''
   const safeUid = todo.botItem?.uid ? todo.botItem.uid.replace(/[\s%]+/g, '') : ''
   const meta = [
     todo.ref ?? '',

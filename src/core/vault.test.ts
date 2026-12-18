@@ -136,6 +136,90 @@ test('a note carries the address, card color and bot item binding, and round-tri
   assert.equal(unbound.todos.find((todo) => todo.id === 'd')!.botItem, undefined)
 })
 
+test('bot names with spaces, #, % and plain ASCII/Chinese names round-trip intact through syncVault', () => {
+  const cases: { id: string; text: string; botName: string; itemNumber: number; uid: string; expectedToken: string }[] = [
+    { id: 'b1', text: 'Spaced bot', botName: 'My Bot', itemNumber: 1, uid: 'u-1', expectedToken: 'item:My%20Bot#1' },
+    { id: 'b2', text: 'Multi space bot', botName: '  My   Bot  ', itemNumber: 2, uid: 'u-2', expectedToken: 'item:%20%20My%20%20%20Bot%20%20#2' },
+    { id: 'b3', text: 'Special chars bot', botName: 'Bot#1 50%', itemNumber: 3, uid: 'u-3', expectedToken: 'item:Bot%231%2050%25#3' },
+    { id: 'b4', text: 'Literal percent bot', botName: 'a%20b', itemNumber: 4, uid: 'u-4', expectedToken: 'item:a%2520b#4' },
+    { id: 'b5', text: 'ASCII bot', botName: 'CEO', itemNumber: 5, uid: 'u-5', expectedToken: 'item:CEO#5' },
+    { id: 'b6', text: 'Chinese bot', botName: '小星', itemNumber: 6, uid: 'u-6', expectedToken: 'item:小星#6' }
+  ]
+  const boundTodos: Todo[] = cases.map((c, index) => ({
+    id: c.id,
+    text: c.text,
+    done: false,
+    createdAt: index + 1,
+    botItem: { botName: c.botName, itemNumber: c.itemNumber, uid: c.uid, status: 'in_progress', title: `Title ${c.itemNumber}` }
+  }))
+
+  const start = run({ todos: boundTodos, lists: [{ id: 'default', title: 'Home' }] })
+  const note = start.writes.find((file) => file.name === 'Home.md')!
+  for (const c of cases) {
+    assert.ok(note.text.includes(` ${c.expectedToken} uid:${c.uid}%%`), `expected ${c.expectedToken} in:\n${note.text}`)
+  }
+  // Plain ASCII and Chinese names stay human-readable without unnecessary percent-escaping.
+  assert.ok(!note.text.includes('%E5%B0%8F'))
+
+  // Next sync with unchanged files is a no-op.
+  const again = run({ todos: boundTodos, lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: start.base })
+  assert.deepEqual(again.writes, [])
+  assert.deepEqual(again.todos, boundTodos)
+
+  // Read back on a fresh machine: every botName, itemNumber and uid matches verbatim.
+  const fresh = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: null })
+  for (const c of cases) {
+    assert.deepEqual(fresh.todos.find((todo) => todo.id === c.id)?.botItem, {
+      botName: c.botName,
+      itemNumber: c.itemNumber,
+      uid: c.uid
+    })
+  }
+
+  // Editing text in Obsidian preserves local botItem snapshot (identity still matches).
+  const edited = edit(start.writes, 'Home.md', (text) => text.replace('Spaced bot', 'Spaced bot edited'))
+  const afterEdit = run({ todos: boundTodos, lists: [{ id: 'default', title: 'Home' }], files: edited, base: start.base })
+  const b1 = afterEdit.todos.find((todo) => todo.id === 'b1')!
+  assert.equal(b1.text, 'Spaced bot edited')
+  assert.deepEqual(b1.botItem, boundTodos[0].botItem)
+})
+
+test('bot item parsing keeps unescaped tokens backward-compatible and falls back safely on malformed percent escapes', () => {
+  const rawNote: VaultFile = {
+    name: 'Home.md',
+    text: [
+      '---',
+      'simple-todo-list: default',
+      '---',
+      '',
+      '- [ ] Legacy English %%id:l1 created:1 item:CEO#276 uid:u-276%%',
+      '- [ ] Legacy Chinese %%id:l2 created:2 item:小星#42 uid:u-42%%',
+      '- [ ] Trailing percent %%id:m1 created:3 item:100%#7%%',
+      '- [ ] Invalid hex %%id:m2 created:4 item:bad%ZZ#8%%',
+      '- [ ] Invalid UTF-8 %%id:m3 created:5 item:%E0%A4%A#9%%',
+      '- [ ] Ask about %%50% off%% later',
+      ''
+    ].join('\n')
+  }
+
+  const synced = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: [rawNote], base: null })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'l1')?.botItem, { botName: 'CEO', itemNumber: 276, uid: 'u-276' })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'l2')?.botItem, { botName: '小星', itemNumber: 42, uid: 'u-42' })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'm1')?.botItem, { botName: '100%', itemNumber: 7 })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'm2')?.botItem, { botName: 'bad%ZZ', itemNumber: 8 })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'm3')?.botItem, { botName: '%E0%A4%A', itemNumber: 9 })
+  assert.ok(synced.todos.some((t) => t.text === 'Ask about %%50% off%% later'))
+
+  // A bot name containing double-percent also round-trips without breaking the %%...%% comment delimiter.
+  const doublePct: Todo[] = [
+    { id: 'dp', text: 'Double percent', done: false, createdAt: 1, botItem: { botName: 'a%%b', itemNumber: 11 } }
+  ]
+  const start = run({ todos: doublePct, lists: [{ id: 'default', title: 'Home' }] })
+  assert.ok(start.writes[0].text.includes('item:a%25%25b#11%%'))
+  const fresh = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: null })
+  assert.deepEqual(fresh.todos.find((t) => t.id === 'dp')?.botItem, { botName: 'a%%b', itemNumber: 11 })
+})
+
 test('an address given on another machine comes with its to-do', () => {
   const { files, base } = first()
   const typed = edit(files, 'Home.md', (text) => `${text}\n- [ ] From the laptop %%id:far ref:TODO-9 created:7%%\n`)

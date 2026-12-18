@@ -18,7 +18,7 @@ This runs strict TypeScript type-checking (via isolated temp typings), `orca plu
   - `orca bot list --json` — skip any bot with a `server` field (remote paired machine) so offline peers never stall polling.
   - `orca bot item list --bot <name> --all --limit 100 --json` — isolate errors per bot.
   - `orca bot item show <uid-or-number> --json` — fallback for bound items outside the first 100 (note: `item show` takes no `--bot` flag).
-- **Obsidian `%%...%%` token rules**: `src/core/vault.ts` parses hidden metadata tokens matching `[^\s%]+`. Keep `item:<botName>#<itemNumber>` and `uid:<uid>` free of spaces and `%` (avoid `encodeURIComponent` on Unicode bot names like `小星`), and keep `canon(todo)` limited to persistent binding identity so routine status polls do not rewrite vault files.
+- **Obsidian `%%...%%` token rules**: `src/core/vault.ts` parses hidden metadata inside `%%...%%` (never containing `%%`). In `item:<botName>#<itemNumber>`, percent-encode only whitespace, `%`, and `#` (keeping ASCII/Unicode bot names like `CEO` and `小星` readable) and safely decode on read; keep `canon(todo)` limited to persistent binding identity so routine status polls do not rewrite vault files.
 - **Minimal scope & clean boundaries**: Keep terminal coding-agent dispatch, `inbox.md` polling, and `~/.agents/skills` / `~/.claude/skills` file writes out of this plugin.
 - **GitHub hosting**: This repository is hosted on GitHub (`lejoycoder/orca-focus-todo`). Work on a feature branch and open PRs via `gh pr create`; never push directly to `main`.
 
