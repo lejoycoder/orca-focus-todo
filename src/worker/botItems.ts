@@ -25,6 +25,7 @@ export interface BotItemInfo {
   title: string
   status: BotItemStatus
   summary?: string
+  chatId?: string
   chatTitle?: string
   updatedAt?: number
   closedAt?: number | null
@@ -128,6 +129,7 @@ export function parseBotItem(raw: unknown, fallbackBotName = ''): BotItemInfo | 
           ? extractText(item.closeNote)
           : undefined
   const chat = item.chat && typeof item.chat === 'object' ? (item.chat as Record<string, unknown>) : null
+  const chatId = typeof chat?.id === 'string' && chat.id.trim() ? chat.id.trim() : undefined
   const chatTitle = typeof chat?.title === 'string' ? cleanLine(chat.title) : undefined
   const updatedAt = typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : undefined
   const closedAt =
@@ -142,6 +144,7 @@ export function parseBotItem(raw: unknown, fallbackBotName = ''): BotItemInfo | 
     title,
     status,
     ...(summary ? { summary } : {}),
+    ...(chatId ? { chatId } : {}),
     ...(chatTitle ? { chatTitle } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
     ...(closedAt !== undefined ? { closedAt } : {})
@@ -294,6 +297,8 @@ export function applyBotItems(
       binding.botName === found.botName &&
       binding.itemNumber === found.number &&
       binding.uid === found.uid &&
+      binding.botId === found.botId &&
+      binding.chatId === found.chatId &&
       binding.status === found.status &&
       binding.title === found.title &&
       binding.summary === found.summary &&
@@ -308,6 +313,8 @@ export function applyBotItems(
       botName: found.botName,
       itemNumber: found.number,
       uid: found.uid,
+      ...(found.botId ? { botId: found.botId } : {}),
+      ...(found.chatId ? { chatId: found.chatId } : {}),
       status: found.status,
       title: found.title,
       ...(found.summary ? { summary: found.summary } : {}),

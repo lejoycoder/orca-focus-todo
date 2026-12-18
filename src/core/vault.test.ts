@@ -116,11 +116,20 @@ test('a note carries the address, card color and bot item binding, and round-tri
   assert.deepEqual([sprint.text, sprint.ref, sprint.color], ['Plan the sprint', 'WRK-3', 'aqua'])
   assert.deepEqual(sprint.botItem, marked[3].botItem)
 
-  // A status-only poll update does not rewrite the vault file needlessly.
+  // A status / botId / chatId poll update does not rewrite the vault file needlessly,
+  // and editing the note in Obsidian keeps local botId / chatId intact.
   const polled = marked.map((todo) =>
-    todo.id === 'd' ? { ...todo, botItem: { ...todo.botItem!, status: 'waiting' as const, syncedAt: 999 } } : todo
+    todo.id === 'd'
+      ? { ...todo, botItem: { ...todo.botItem!, botId: 'b-star', chatId: 'c-42', status: 'waiting' as const, syncedAt: 999 } }
+      : todo
   )
   assert.deepEqual(run({ todos: polled, files: start.writes, base: start.base }).writes, [])
+  const editedAfterBackfill = run({
+    todos: polled,
+    files: edit(start.writes, 'Work.md', (text) => text.replace('Plan sprint', 'Plan sprint v2')),
+    base: start.base
+  })
+  assert.deepEqual(editedAfterBackfill.todos.find((todo) => todo.id === 'd')?.botItem, polled[3].botItem)
 
   // Read back on a fresh machine: botName, itemNumber and uid come back intact.
   const fresh = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: null })

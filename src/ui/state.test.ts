@@ -63,7 +63,7 @@ const projects: OrcaProject[] = [
 
 const sampleItems: BotItemInfo[] = [
   { uid: 'u-280', number: 280, botName: 'CEO', title: 'Approve release', status: 'needs_you', summary: 'Ship now?', updatedAt: 300 },
-  { uid: 'u-276', number: 276, botName: 'CEO', title: 'Focus Todo MVP', status: 'in_progress', updatedAt: 200 },
+  { uid: 'u-276', number: 276, botId: 'b-ceo', botName: 'CEO', chatId: 'c-276', title: 'Focus Todo MVP', status: 'in_progress', updatedAt: 200 },
   { uid: 'u-42', number: 42, botName: '小星', title: 'Laser calibration', status: 'waiting', summary: 'Wait for machine', updatedAt: 150 },
   { uid: 'u-10', number: 10, botName: 'CEO', title: 'Old shipped item', status: 'done', updatedAt: 100 }
 ]
@@ -179,6 +179,8 @@ test('binds and unbinds Bot Items on a to-do and filters picker items by bot, qu
     botName: 'CEO',
     itemNumber: 276,
     uid: 'u-276',
+    botId: 'b-ceo',
+    chatId: 'c-276',
     status: 'in_progress',
     title: 'Focus Todo MVP',
     updatedAt: 200,

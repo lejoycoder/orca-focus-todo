@@ -46,6 +46,7 @@ test('parseBotItem extracts status and context summary for needs_you, waiting an
     title: '每日复盘',
     status: 'waiting',
     summary: '等明晚 23:30 定时任务运行',
+    chatId: 'c1',
     chatTitle: 'Daily',
     updatedAt: 200
   })
@@ -179,4 +180,32 @@ test('applyBotItems updates status, flags first transition to needs_you, and hon
   const afterReopen = applyBotItems(reopened, catalog, { autoTickOnItemDone: true, now: 700 })
   assert.equal(afterReopen.todos[0].done, false)
   assert.deepEqual(afterReopen.autoTicked, [])
+})
+
+test('applyBotItems backfills botId and chatId onto legacy bound to-dos and settles on next poll', () => {
+  const legacy: Todo[] = [
+    todo('a', {
+      botItem: { botName: 'CEO', itemNumber: 276, uid: 'u-276', status: 'in_progress', title: 'Focus Todo', updatedAt: 10 }
+    })
+  ]
+  const catalog: BotItemInfo[] = [
+    {
+      uid: 'u-276',
+      number: 276,
+      botId: 'b-ceo',
+      botName: 'CEO',
+      chatId: 'chat-276',
+      title: 'Focus Todo',
+      status: 'in_progress',
+      updatedAt: 10
+    }
+  ]
+
+  const first = applyBotItems(legacy, catalog, { autoTickOnItemDone: true, now: 100 })
+  assert.notEqual(first.todos, legacy)
+  assert.equal(first.todos[0].botItem?.botId, 'b-ceo')
+  assert.equal(first.todos[0].botItem?.chatId, 'chat-276')
+
+  const second = applyBotItems(first.todos, catalog, { autoTickOnItemDone: true, now: 200 })
+  assert.equal(second.todos, first.todos)
 })

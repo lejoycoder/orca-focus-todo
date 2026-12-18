@@ -24,6 +24,10 @@ export interface BotItemBinding {
   itemNumber: number
   /** Stable Orca item UID, when known. */
   uid?: string
+  /** Stable Orca bot ID, when known (local only, never written to Obsidian vault notes). */
+  botId?: string
+  /** Associated Orca chat ID for direct jump, when known (local only, never written to Obsidian vault notes). */
+  chatId?: string
   /** Latest synced item status. */
   status?: BotItemStatus
   /** Latest synced item title. */

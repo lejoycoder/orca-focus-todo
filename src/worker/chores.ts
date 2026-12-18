@@ -6,6 +6,8 @@ import type { Todo } from '../core/types.ts'
 export interface Settings {
   /** Automatically tick a to-do when its bound Bot Item transitions to `done`. */
   autoTickOnItemDone: boolean
+  /** Fallback workspace or Bot name to open when toggling from a full-page view with no workspace. */
+  fallbackWorkspace: string
   /** Archive done to-dos after this many days; 0 never does. */
   archiveAfterDays: number
   /** Show a desktop notification when a to-do becomes due. */
@@ -16,6 +18,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   autoTickOnItemDone: true,
+  fallbackWorkspace: '',
   archiveAfterDays: 14,
   dueReminders: true,
   vaultFolder: ''
@@ -25,6 +28,7 @@ export function parseSettings(stored: Record<string, unknown>): Settings {
   const days = stored.archiveAfterDays
   return {
     autoTickOnItemDone: stored.autoTickOnItemDone !== false,
+    fallbackWorkspace: typeof stored.fallbackWorkspace === 'string' ? stored.fallbackWorkspace.trim() : '',
     archiveAfterDays:
       typeof days === 'number' && Number.isFinite(days) && days >= 0 ? Math.floor(days) : DEFAULT_SETTINGS.archiveAfterDays,
     dueReminders: stored.dueReminders !== false,

@@ -429,6 +429,25 @@ async function loadBotItems(refresh = false, announce = false): Promise<void> {
   }
 }
 
+async function openBotItem(todo: Todo): Promise<void> {
+  const binding = todo.botItem
+  if (!binding) {
+    return
+  }
+  const outcome = await ask(
+    orca.plugin.request('botItems.open', {
+      botName: binding.botName,
+      itemNumber: binding.itemNumber,
+      ...(binding.uid ? { uid: binding.uid } : {}),
+      ...(binding.botId ? { botId: binding.botId } : {}),
+      ...(binding.chatId ? { chatId: binding.chatId } : {})
+    })
+  )
+  if (!outcome.ok) {
+    showToast('danger', outcome.error)
+  }
+}
+
 // --- forms ---------------------------------------------------------------------------------
 
 function formIn(scope: string): TaskForm | null {
@@ -1259,15 +1278,9 @@ function onAct(act: string, target: HTMLElement): void {
         showToast('neutral', `Unbound ${label}.`, before)
       }
       return
-    case 'copy-item-ref':
-      if (value) {
-        if (state.row?.kind === 'menu') {
-          state.row = null
-          render(['list'])
-        }
-        void copyText(value).then((copied) =>
-          showToast(copied ? 'success' : 'danger', copied ? `Copied ${value}.` : 'Could not copy to the clipboard.')
-        )
+    case 'open-item':
+      if (todo) {
+        void openBotItem(todo)
       }
       return
     case 'edit':
@@ -1721,14 +1734,28 @@ async function start(): Promise<void> {
     void loadSettings()
   })
 
+  let lastReportedVisible: boolean | null = null
+  const reportVisibility = (visible: boolean, force = false): void => {
+    if (!force && lastReportedVisible === visible) {
+      return
+    }
+    lastReportedVisible = visible
+    void orca.plugin.request('panel.visibility', { visible }).catch(() => undefined)
+  }
+
+  reportVisibility(document.visibilityState === 'visible', true)
   void loadProjects()
   // Refresh Bot Items on panel open so bound cards and the picker are immediately fresh.
   void loadBotItems(true, false)
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
+    const visible = document.visibilityState === 'visible'
+    reportVisibility(visible)
+    if (visible) {
       void loadBotItems(true, false)
     }
   })
+  window.addEventListener('pagehide', () => reportVisibility(false))
+  window.addEventListener('beforeunload', () => reportVisibility(false))
 
   orca.on('workspace.created', () => void loadProjects())
   orca.on('workspace.removed', () => void loadProjects())

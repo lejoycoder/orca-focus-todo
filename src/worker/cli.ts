@@ -59,7 +59,7 @@ export function cliEnv(
 
 /** What the CLI printed, as its result. The CLI answers `{ ok, result }` or `{ ok, error }`. */
 export function parseCliOutput(stdout: string): unknown {
-  let answer: { ok?: unknown; result?: unknown; error?: { message?: unknown } }
+  let answer: { ok?: unknown; result?: unknown; error?: { code?: unknown; message?: unknown } }
   try {
     answer = JSON.parse(stdout)
   } catch {
@@ -67,7 +67,13 @@ export function parseCliOutput(stdout: string): unknown {
   }
   if (answer?.ok !== true) {
     const message = answer?.error?.message
-    throw new Error(typeof message === 'string' ? message : 'The orca CLI reported a failure.')
+    const error = new Error(typeof message === 'string' ? message : 'The orca CLI reported a failure.') as Error & {
+      code?: string
+    }
+    if (typeof answer?.error?.code === 'string' && answer.error.code) {
+      error.code = answer.error.code
+    }
+    throw error
   }
   return answer.result
 }
