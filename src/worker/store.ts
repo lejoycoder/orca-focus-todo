@@ -1,7 +1,7 @@
 // Local store.json I/O: thin lockfile (open 'wx' + stale lock takeover), atomic temp-file rename,
 // and parent-directory watching with debounce for Windows compatibility.
 import { mkdirSync, watch, type FSWatcher } from 'node:fs'
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { normalizeStore, parseStore, storeSignature, type FocusTodoStore } from '../core/store.ts'
@@ -12,7 +12,72 @@ export const LOCK_FILE_NAME = 'store.lock'
 const DEFAULT_STALE_LOCK_MS = 5_000
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000
 const DEFAULT_WATCH_DEBOUNCE_MS = 80
+const MAX_LOCK_RENEW_MS = 60_000
 const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+let lockSeq = 0
+
+function createLockToken(): string {
+  lockSeq += 1
+  return `${process.pid}:${Date.now()}:${lockSeq}:${Math.random().toString(36).slice(2, 10)}`
+}
+
+async function reapStaleLock(lockFile: string, observedRaw: string, staleMs: number): Promise<boolean> {
+  const takeoverFile = `${lockFile}.takeover`
+  let handle
+  try {
+    handle = await open(takeoverFile, 'wx')
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') {
+      try {
+        const guardInfo = await stat(takeoverFile)
+        if (Date.now() - guardInfo.mtimeMs >= staleMs) {
+          await rm(takeoverFile, { force: true }).catch(() => undefined)
+        }
+      } catch {
+        // Takeover guard disappeared concurrently.
+      }
+    }
+    return false
+  }
+  try {
+    await handle.close()
+    const [info, currentRaw] = await Promise.all([stat(lockFile), readFile(lockFile, 'utf8')])
+    if (currentRaw !== observedRaw || Date.now() - info.mtimeMs < staleMs) {
+      return false
+    }
+    await rm(lockFile, { force: true })
+    return true
+  } catch {
+    return false
+  } finally {
+    await handle.close().catch(() => undefined)
+    await rm(takeoverFile, { force: true }).catch(() => undefined)
+  }
+}
+
+async function releaseOwnedLock(lockFile: string, token: string): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const current = await readFile(lockFile, 'utf8')
+      if (current.trim() !== token) {
+        return
+      }
+      await rm(lockFile, { force: true })
+      return
+    } catch (error) {
+      const code = errorCode(error)
+      if (code === 'ENOENT') {
+        return
+      }
+      if (attempt < 3 && code && RETRY_CODES.has(code)) {
+        await sleep(10 + attempt * 10)
+        continue
+      }
+      return
+    }
+  }
+}
 
 export interface LockOptions {
   staleMs?: number
@@ -53,6 +118,7 @@ export async function withStoreLock<T>(dir: string, run: () => Promise<T>, optio
   const staleMs = options.staleMs ?? DEFAULT_STALE_LOCK_MS
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS
   const lockFile = lockFilePath(dir)
+  const token = createLockToken()
   await mkdir(dir, { recursive: true })
   const deadline = Date.now() + timeoutMs
 
@@ -60,10 +126,13 @@ export async function withStoreLock<T>(dir: string, run: () => Promise<T>, optio
     try {
       const handle = await open(lockFile, 'wx')
       try {
-        await handle.writeFile(`${process.pid}:${Date.now()}\n`, 'utf8')
-      } finally {
-        await handle.close()
+        await handle.writeFile(`${token}\n`, 'utf8')
+      } catch (writeError) {
+        await handle.close().catch(() => undefined)
+        await rm(lockFile, { force: true }).catch(() => undefined)
+        throw writeError
       }
+      await handle.close()
       break
     } catch (error) {
       const code = errorCode(error)
@@ -77,11 +146,13 @@ export async function withStoreLock<T>(dir: string, run: () => Promise<T>, optio
       try {
         const info = await stat(lockFile)
         if (Date.now() - info.mtimeMs >= staleMs) {
-          await rm(lockFile, { force: true })
-          continue
+          const observedRaw = await readFile(lockFile, 'utf8')
+          if (await reapStaleLock(lockFile, observedRaw, staleMs)) {
+            continue
+          }
         }
       } catch {
-        // Lock disappeared between EEXIST and stat; retry immediately.
+        // Lock disappeared between EEXIST and stat/read; retry immediately.
         continue
       }
       if (Date.now() >= deadline) {
@@ -91,10 +162,45 @@ export async function withStoreLock<T>(dir: string, run: () => Promise<T>, optio
     }
   }
 
+  let released = false
+  let renewing: Promise<void> | null = null
+  const renewLock = () => {
+    if (released || renewing) {
+      return
+    }
+    renewing = (async () => {
+      try {
+        const current = await readFile(lockFile, 'utf8')
+        if (released || current.trim() !== token) {
+          return
+        }
+        const now = new Date()
+        await utimes(lockFile, now, now)
+      } catch {
+        // Ignore transient renewal failures if the lock was removed or replaced.
+      } finally {
+        renewing = null
+      }
+    })()
+  }
+
+  const renewMs = Number.isFinite(staleMs) ? Math.min(Math.max(10, Math.floor(staleMs / 4)), MAX_LOCK_RENEW_MS) : null
+  const renewTimer = renewMs !== null ? setInterval(renewLock, renewMs) : null
+  if (renewTimer && typeof renewTimer === 'object' && 'unref' in renewTimer && typeof (renewTimer as { unref?: unknown }).unref === 'function') {
+    ;(renewTimer as { unref: () => void }).unref()
+  }
+
   try {
     return await run()
   } finally {
-    await rm(lockFile, { force: true }).catch(() => undefined)
+    released = true
+    if (renewTimer !== null) {
+      clearInterval(renewTimer)
+    }
+    if (renewing) {
+      await renewing
+    }
+    await releaseOwnedLock(lockFile, token)
   }
 }
 

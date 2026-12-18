@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -112,6 +112,105 @@ test('withStoreLock takes over stale lock files without deadlocking', async () =
     assert.equal(entered, true)
     const entries = await readdir(dir, { withFileTypes: true })
     assert.deepEqual(entries.map((entry) => entry.name), [])
+  })
+})
+
+test('withStoreLock renews an active lock so a long critical section is never stolen as stale', async () => {
+  await withTempDir(async (dir) => {
+    let activeOwners = 0
+    let peakConcurrentLockOwners = 0
+    const order: string[] = []
+
+    const first = withStoreLock(
+      dir,
+      async () => {
+        activeOwners++
+        peakConcurrentLockOwners = Math.max(peakConcurrentLockOwners, activeOwners)
+        order.push('first:start')
+        await new Promise((resolve) => setTimeout(resolve, 180))
+        order.push('first:end')
+        activeOwners--
+      },
+      { staleMs: 50, timeoutMs: 2_000 }
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 80))
+
+    const second = withStoreLock(
+      dir,
+      async () => {
+        activeOwners++
+        peakConcurrentLockOwners = Math.max(peakConcurrentLockOwners, activeOwners)
+        order.push('second:start')
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        order.push('second:end')
+        activeOwners--
+      },
+      { staleMs: 50, timeoutMs: 2_000 }
+    )
+
+    await Promise.all([first, second])
+    assert.equal(peakConcurrentLockOwners, 1)
+    assert.deepEqual(order, ['first:start', 'first:end', 'second:start', 'second:end'])
+    const entries = await readdir(dir, { withFileTypes: true })
+    assert.deepEqual(entries.map((entry) => entry.name), [])
+  })
+})
+
+test('withStoreLock does not delete store.lock when ownership token has been replaced', async () => {
+  await withTempDir(async (dir) => {
+    const lock = lockFilePath(dir)
+    const replacement = 'other-owner:99999:token\n'
+    let originalToken = ''
+
+    await withStoreLock(
+      dir,
+      async () => {
+        originalToken = (await readFile(lock, 'utf8')).trim()
+        assert.ok(originalToken.length > 0)
+        await writeFile(lock, replacement, 'utf8')
+      },
+      { staleMs: 5_000, timeoutMs: 2_000 }
+    )
+
+    const remaining = await readFile(lock, 'utf8')
+    assert.equal(remaining, replacement)
+  })
+})
+
+test('concurrent contenders taking over an unowned stale lock still serialize with peakConcurrentLockOwners === 1', async () => {
+  await withTempDir(async (dir) => {
+    const lock = lockFilePath(dir)
+    for (let round = 0; round < 5; round++) {
+      await writeFile(lock, `dead-owner:${round}\n`, 'utf8')
+      const old = new Date(Date.now() - 10_000)
+      await utimes(lock, old, old)
+
+      let activeOwners = 0
+      let peakConcurrentLockOwners = 0
+      let completed = 0
+
+      await Promise.all(
+        Array.from({ length: 6 }, () =>
+          withStoreLock(
+            dir,
+            async () => {
+              activeOwners++
+              peakConcurrentLockOwners = Math.max(peakConcurrentLockOwners, activeOwners)
+              await new Promise((resolve) => setTimeout(resolve, 25))
+              completed++
+              activeOwners--
+            },
+            { staleMs: 80, timeoutMs: 3_000 }
+          )
+        )
+      )
+
+      assert.equal(completed, 6)
+      assert.equal(peakConcurrentLockOwners, 1)
+      const entries = await readdir(dir, { withFileTypes: true })
+      assert.deepEqual(entries.map((entry) => entry.name), [])
+    }
   })
 })
 
