@@ -42,6 +42,8 @@ const REMINDED_KEY = 'reminded'
 const BOT_ITEMS_MS = 20_000
 const BOT_ITEMS_CACHE_MS = 15_000
 const CHORES_MS = 60_000
+/** Delay between initial `bot chats open` and best-effort re-focus after Bot Home activation. */
+const DEFAULT_CHAT_FOCUS_DELAY_MS = 250
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -82,6 +84,8 @@ export interface WorkerOptions {
   watch?: boolean
   /** Debounce duration for the store directory watcher (ms). */
   watchDebounceMs?: number
+  /** Delay before re-focusing a Bot Item chat tab (ms). Defaults to 250. */
+  chatFocusDelayMs?: number
 }
 
 /** What a test may ask the worker to do now, instead of waiting for its timers. */
@@ -119,6 +123,10 @@ function start(
   options: WorkerOptions
 ): { stop: () => Promise<void>; look: () => Promise<void> } {
   const storeDir = resolveStoreDir(options.storeDir)
+  const chatFocusDelayMs =
+    typeof options.chatFocusDelayMs === 'number' && Number.isFinite(options.chatFocusDelayMs) && options.chatFocusDelayMs >= 0
+      ? options.chatFocusDelayMs
+      : DEFAULT_CHAT_FOCUS_DELAY_MS
   let stopped = false
   let lastSignature = ''
 
@@ -529,15 +537,26 @@ function start(
     let botId = typeof input.botId === 'string' && input.botId.trim() ? input.botId.trim() : undefined
     let chatId = typeof input.chatId === 'string' && input.chatId.trim() ? input.chatId.trim() : undefined
 
-    if (!chatId && catalogCache) {
-      const cached = catalogCache.items.find(
-        (item) =>
-          (uid && item.uid === uid) ||
-          (item.botName.toLowerCase() === botName.toLowerCase() && item.number === itemNumber)
-      )
-      if (cached) {
-        chatId = cached.chatId
-        botId = botId ?? cached.botId
+    if (catalogCache) {
+      if (!chatId) {
+        const cached = catalogCache.items.find(
+          (item) =>
+            (uid && item.uid === uid) ||
+            (item.botName.toLowerCase() === botName.toLowerCase() && item.number === itemNumber)
+        )
+        if (cached) {
+          chatId = cached.chatId
+          botId = botId ?? cached.botId
+        }
+      }
+      if (!botId) {
+        botId =
+          catalogCache.bots.find((bot) => bot.name.toLowerCase() === botName.toLowerCase())?.id ??
+          catalogCache.items.find(
+            (item) =>
+              (uid && item.uid === uid) ||
+              (item.botName.toLowerCase() === botName.toLowerCase() && item.number === itemNumber)
+          )?.botId
       }
     }
 
@@ -595,10 +614,44 @@ function start(
       }
     }
 
+    // 1. Activate target Bot Home first so Orca initializes the Bot's tab model before focusing a chat.
+    let workspaceOpened = false
+    let workspaceError = ''
+    if (orca.host.has('workspace.list') && orca.host.has('workspace.open')) {
+      try {
+        const { workspaces } = await orca.host.call('workspace.list')
+        const home = findBotHomeWorkspace(workspaces, botName, botId)
+        if (home) {
+          await orca.host.call('workspace.open', { workspaceId: home.id })
+          recordWorkspaceContext({
+            workspaceId: home.id,
+            displayName: home.name,
+            branch: home.branch ?? undefined
+          })
+          workspaceOpened = true
+        }
+      } catch (error) {
+        workspaceError = messageOf(error)
+        orca.log(`could not open Bot Home workspace for ${botName}: ${workspaceError}`)
+      }
+    }
+
+    // 2. Two-phase chat focus: first open/mount the chat tab, then re-focus after a short settle window.
     let chatError = ''
     if (chatId) {
+      const openChatArgs = ['bot', 'chats', 'open', chatId, '--bot', botName, '--focus']
       try {
-        await cli(['bot', 'chats', 'open', chatId, '--bot', botName, '--focus'])
+        await cli(openChatArgs)
+        if (chatFocusDelayMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, chatFocusDelayMs))
+        }
+        if (!stopped) {
+          try {
+            await cli(openChatArgs)
+          } catch (error) {
+            orca.log(`could not re-focus chat ${chatId} for ${botName} #${itemNumber}: ${messageOf(error)}`)
+          }
+        }
         return { ok: true, target: 'chat' as const }
       } catch (error) {
         chatError = messageOf(error)
@@ -606,24 +659,18 @@ function start(
       }
     }
 
-    if (orca.host.has('workspace.list') && orca.host.has('workspace.open')) {
-      try {
-        const { workspaces } = await orca.host.call('workspace.list')
-        const home = findBotHomeWorkspace(workspaces, botName, botId)
-        if (home) {
-          await orca.host.call('workspace.open', { workspaceId: home.id })
-          return { ok: true, target: 'workspace' as const }
-        }
-      } catch (error) {
-        orca.log(`could not open Bot Home workspace for ${botName}: ${messageOf(error)}`)
-      }
+    // 3. Degrade gracefully if Bot Home was already activated.
+    if (workspaceOpened) {
+      return { ok: true, target: 'workspace' as const }
     }
 
     return {
       ok: false,
       error: chatError
         ? `Could not open ${botName} #${itemNumber}: ${chatError}`
-        : `Could not find a chat or Home workspace for ${botName} #${itemNumber}.`
+        : workspaceError
+          ? `Could not open ${botName} #${itemNumber}: ${workspaceError}`
+          : `Could not find a chat or Home workspace for ${botName} #${itemNumber}.`
     }
   })
 

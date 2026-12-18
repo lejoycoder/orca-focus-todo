@@ -8,6 +8,7 @@ export interface ListedWorkspace {
   kind: 'worktree' | 'folder'
   name: string
   project?: string | null
+  projectId?: string | null
   path?: string
   branch: string | null
   hostId?: string | null
@@ -56,6 +57,19 @@ export function isBotHomeWorkspace(ws: ListedWorkspace, bots: readonly LocalBot[
   )
 }
 
+function matchesToken(value: string | null | undefined, target: string): boolean {
+  if (!value) {
+    return false
+  }
+  const normalized = value.trim().toLowerCase()
+  return (
+    normalized === target ||
+    normalized.startsWith(`${target}::`) ||
+    normalized.endsWith(`:${target}`) ||
+    normalized.includes(`:${target}:`)
+  )
+}
+
 function matchesLabel(ws: ListedWorkspace, needle: string): boolean {
   const target = needle.trim().toLowerCase()
   if (!target) {
@@ -63,9 +77,10 @@ function matchesLabel(ws: ListedWorkspace, needle: string): boolean {
   }
   const base = baseNameOf(ws.path).toLowerCase()
   return (
-    ws.id.toLowerCase() === target ||
-    ws.name.toLowerCase() === target ||
-    (ws.project ? ws.project.toLowerCase() === target : false) ||
+    matchesToken(ws.id, target) ||
+    matchesToken(ws.projectId, target) ||
+    ws.name.trim().toLowerCase() === target ||
+    (ws.project ? ws.project.trim().toLowerCase() === target : false) ||
     (base ? base === target : false)
   )
 }
