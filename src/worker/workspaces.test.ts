@@ -71,6 +71,51 @@ test('findBotHomeWorkspace finds local Bot Home folder by display name or .orca/
   assert.equal(findBotHomeWorkspace([sampleWorkspaces[0]], 'Shirley'), undefined)
 })
 
+test('findBotHomeWorkspace matches bots whose directory name differs from display name (e.g. CEO -> one, 小星 -> bot-4)', () => {
+  const realShapeWorkspaces: ListedWorkspace[] = [
+    // Decoy regular folder sharing the bot display name outside .orca/bots/.
+    { id: 'f-ceo', kind: 'folder', name: 'CEO', project: null, path: 'D:\\Projects\\CEO', branch: null, hostId: 'local' },
+    // Bot Home where display name is CEO and directory is .orca/bots/one.
+    {
+      id: 'ws-ceo-home',
+      kind: 'folder',
+      name: 'CEO',
+      project: null,
+      path: 'C:\\Users\\lejoy\\.orca\\bots\\one',
+      branch: null,
+      hostId: 'local'
+    },
+    // Bot Home where display name is 小星 and directory is .orca/bots/bot-4.
+    {
+      id: 'ws-xiaoxing-home',
+      kind: 'folder',
+      name: '小星',
+      project: null,
+      path: 'C:\\Users\\lejoy\\.orca\\bots\\bot-4',
+      branch: null,
+      hostId: null
+    },
+    // Bot Home where workspace name is the directory slug (bot-4) and only compound id/projectId carries botId.
+    {
+      id: 'bot-uuid-turtle::C:/Users/lejoy/.orca/bots/bot-5',
+      kind: 'folder',
+      name: 'bot-5',
+      project: null,
+      projectId: 'bot:bot-uuid-turtle',
+      path: 'C:\\Users\\lejoy\\.orca\\bots\\bot-5',
+      branch: null,
+      hostId: 'local'
+    }
+  ]
+
+  // Prefers .orca/bots/one over the non-bot folder D:\Projects\CEO.
+  assert.equal(findBotHomeWorkspace(realShapeWorkspaces, 'CEO', '9fd98156-e759-46ea-8bb3-202b0a15d688')?.id, 'ws-ceo-home')
+  // Matches CJK display name 小星 under .orca/bots/bot-4.
+  assert.equal(findBotHomeWorkspace(realShapeWorkspaces, '小星', '99a86a3a-851a-4649-96a3-dbebab804b66')?.id, 'ws-xiaoxing-home')
+  // Matches compound workspace id / projectId by botId even when folder name is directory slug.
+  assert.equal(findBotHomeWorkspace(realShapeWorkspaces, 'Turtle', 'bot-uuid-turtle')?.id, 'bot-uuid-turtle::C:/Users/lejoy/.orca/bots/bot-5')
+})
+
 test('isNoWorkspaceError recognises both structured CLI codes and plain messages', () => {
   assert.equal(isNoWorkspaceError(Object.assign(new Error('No active workspace'), { code: 'no_workspace' })), true)
   assert.equal(isNoWorkspaceError(new Error('Command failed: no_workspace')), true)

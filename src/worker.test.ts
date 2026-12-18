@@ -58,6 +58,7 @@ const quiet = (storeDir: string, extra: Partial<WorkerOptions> = {}): WorkerOpti
   timers: false,
   watch: false,
   storeDir,
+  chatFocusDelayMs: 0,
   ...extra
 })
 
@@ -382,21 +383,27 @@ test('botItems.open jumps directly via chatId, resolves missing chatId via cache
     })
     const worker = await mountWorker(createWorker(jumpCli, quiet(storeDir)), { host })
 
-    // 1. Direct chatId passed -> opens chat immediately without item show.
+    // 1. Direct chatId passed -> activates Bot Home workspace first, then two-phase chat focus without item show.
     assert.deepEqual(
       await worker.request('botItems.open', { botName: 'CEO', itemNumber: 276, chatId: 'chat-direct' }),
       { ok: true, target: 'chat' }
     )
-    assert.deepEqual(calls.at(-1), ['bot', 'chats', 'open', 'chat-direct', '--bot', 'CEO', '--focus'])
+    assert.deepEqual(calls, [
+      ['bot', 'chats', 'open', 'chat-direct', '--bot', 'CEO', '--focus'],
+      ['bot', 'chats', 'open', 'chat-direct', '--bot', 'CEO', '--focus']
+    ])
 
-    // 2. Missing chatId, uncached -> calls item show, backfills chatId/botId onto bound todo, then opens chat.
+    // 2. Missing chatId, uncached -> calls item show, backfills chatId/botId onto bound todo, then opens chat twice.
     calls.length = 0
     assert.deepEqual(
       await worker.request('botItems.open', { botName: 'CEO', itemNumber: 276, uid: 'u-276' }),
       { ok: true, target: 'chat' }
     )
-    assert.deepEqual(calls[0], ['bot', 'item', 'show', 'u-276'])
-    assert.deepEqual(calls[1], ['bot', 'chats', 'open', 'chat-276', '--bot', 'CEO', '--focus'])
+    assert.deepEqual(calls, [
+      ['bot', 'item', 'show', 'u-276'],
+      ['bot', 'chats', 'open', 'chat-276', '--bot', 'CEO', '--focus'],
+      ['bot', 'chats', 'open', 'chat-276', '--bot', 'CEO', '--focus']
+    ])
     const backfilled = host.data().storage.todos as unknown as Todo[]
     assert.equal(backfilled[0].botItem?.chatId, 'chat-276')
     assert.equal(backfilled[0].botItem?.botId, 'b-ceo')
@@ -408,15 +415,20 @@ test('botItems.open jumps directly via chatId, resolves missing chatId via cache
       await worker.request('botItems.open', { botName: 'CEO', itemNumber: 100, uid: 'u-cached' }),
       { ok: true, target: 'chat' }
     )
-    assert.deepEqual(calls, [['bot', 'chats', 'open', 'chat-cached', '--bot', 'CEO', '--focus']])
+    assert.deepEqual(calls, [
+      ['bot', 'chats', 'open', 'chat-cached', '--bot', 'CEO', '--focus'],
+      ['bot', 'chats', 'open', 'chat-cached', '--bot', 'CEO', '--focus']
+    ])
 
-    // 4. When chats open fails, falls back to opening the Bot's Home folder workspace.
+    // 4. When chats open fails, falls back to the already-opened Bot Home workspace.
+    const opensBeforeFallback = host.callsOf('workspace.open').length
     failChatOpen = true
     assert.deepEqual(
       await worker.request('botItems.open', { botName: 'CEO', itemNumber: 276, chatId: 'chat-gone' }),
       { ok: true, target: 'workspace' }
     )
-    assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'ws-ceo' }])
+    assert.equal(host.callsOf('workspace.open').length, opensBeforeFallback + 1)
+    assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-ceo' })
 
     // 5. When item has no chat AND no Bot Home workspace matches, returns { ok: false, error }.
     showChatId = null
@@ -427,6 +439,124 @@ test('botItems.open jumps directly via chatId, resolves missing chatId via cache
     }
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
+  })
+})
+
+test('botItems.open activates Bot Home before two-phase chat focus, tolerates 2nd-pass or workspace errors, and degrades cleanly', async () => {
+  await withStoreDir(async (storeDir) => {
+    const timeline: string[] = []
+    const chatTimestamps: number[] = []
+    let failWorkspaceOpen = false
+    let chatOpenBehavior: 'ok' | 'fail-second' | 'fail-first' = 'ok'
+    let chatOpenCount = 0
+
+    const botWorkspaces = [
+      { id: 'ws-ceo', kind: 'folder', name: 'CEO', project: null, path: 'C:\\Users\\lejoy\\.orca\\bots\\one', branch: null, hostId: 'local' }
+    ]
+
+    const sequencedCli: OrcaCli = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === 'open') {
+        chatOpenCount++
+        chatTimestamps.push(Date.now())
+        timeline.push(`cli:chats.open#${chatOpenCount}:${args[3]}`)
+        if (chatOpenBehavior === 'fail-first' && chatOpenCount === 1) {
+          throw new Error('chat closed or missing')
+        }
+        if (chatOpenBehavior === 'fail-second' && chatOpenCount === 2) {
+          throw new Error('transient refocus failure')
+        }
+        return { ok: true, focused: true }
+      }
+      return {}
+    }
+
+    const host = mockHost({
+      results: {
+        'workspace.list': { workspaces: botWorkspaces, truncated: false },
+        'workspace.open': (params: { workspaceId: string }) => {
+          timeline.push(`host:workspace.open:${params.workspaceId}`)
+          if (failWorkspaceOpen) {
+            throw new Error('workspace busy')
+          }
+          return { opened: true }
+        }
+      }
+    })
+
+    // 1. Exact sequence: workspace.open -> 1st bot chats open --focus -> delay -> 2nd bot chats open --focus.
+    const worker = await mountWorker(createWorker(sequencedCli, quiet(storeDir, { chatFocusDelayMs: 30 })), { host })
+    try {
+      assert.deepEqual(
+        await worker.request('botItems.open', { botName: 'CEO', itemNumber: 75, chatId: 'chat-75' }),
+        { ok: true, target: 'chat' }
+      )
+      assert.deepEqual(timeline, [
+        'host:workspace.open:ws-ceo',
+        'cli:chats.open#1:chat-75',
+        'cli:chats.open#2:chat-75'
+      ])
+      assert.equal(chatTimestamps.length, 2)
+      assert.ok(chatTimestamps[1] - chatTimestamps[0] >= 20, `expected delay between focus calls, got ${chatTimestamps[1] - chatTimestamps[0]}ms`)
+
+      // 2. 2nd best-effort re-focus failure does not break success return.
+      timeline.length = 0
+      chatOpenCount = 0
+      chatOpenBehavior = 'fail-second'
+      assert.deepEqual(
+        await worker.request('botItems.open', { botName: 'CEO', itemNumber: 75, chatId: 'chat-75' }),
+        { ok: true, target: 'chat' }
+      )
+      assert.deepEqual(timeline, [
+        'host:workspace.open:ws-ceo',
+        'cli:chats.open#1:chat-75',
+        'cli:chats.open#2:chat-75'
+      ])
+
+      // 3. workspace.open failure is logged and does not block bot chats open.
+      timeline.length = 0
+      chatOpenCount = 0
+      failWorkspaceOpen = true
+      chatOpenBehavior = 'ok'
+      assert.deepEqual(
+        await worker.request('botItems.open', { botName: 'CEO', itemNumber: 75, chatId: 'chat-75' }),
+        { ok: true, target: 'chat' }
+      )
+      assert.deepEqual(timeline, [
+        'host:workspace.open:ws-ceo',
+        'cli:chats.open#1:chat-75',
+        'cli:chats.open#2:chat-75'
+      ])
+
+      // 4. 1st bot chats open failure degrades to { ok: true, target: 'workspace' } when workspace.open succeeded.
+      timeline.length = 0
+      chatOpenCount = 0
+      failWorkspaceOpen = false
+      chatOpenBehavior = 'fail-first'
+      assert.deepEqual(
+        await worker.request('botItems.open', { botName: 'CEO', itemNumber: 75, chatId: 'chat-75' }),
+        { ok: true, target: 'workspace' }
+      )
+      assert.deepEqual(timeline, [
+        'host:workspace.open:ws-ceo',
+        'cli:chats.open#1:chat-75'
+      ])
+
+      // 5. Both workspace.open AND bot chats open failing returns { ok: false, error }.
+      timeline.length = 0
+      chatOpenCount = 0
+      failWorkspaceOpen = true
+      chatOpenBehavior = 'fail-first'
+      const bothFailed = await worker.request('botItems.open', { botName: 'CEO', itemNumber: 75, chatId: 'chat-75' })
+      assert.equal(bothFailed.ok, false)
+      if (!bothFailed.ok) {
+        assert.match(bothFailed.error, /CEO #75/)
+        assert.match(bothFailed.error, /chat closed or missing/)
+      }
+
+      assert.deepEqual(worker.refusals, [])
+    } finally {
+      await worker.deactivate()
+    }
   })
 })
 

@@ -123,15 +123,20 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summ
   // Needs you pinned under Needs you group heading.
   assert.ok(html.startsWith('<ul class="rows"><li class="group-label" role="presentation">Needs you<span class="count">1</span></li>'))
   assert.ok(html.indexOf('data-id="n1"') < html.indexOf('Everything else'))
-  // Status badges and jumpable Bot #num pill.
-  assert.ok(html.includes('bot-badge status-needs_you">Needs you</span>'))
-  assert.ok(html.includes('data-act="open-item" data-id="n1"'))
-  assert.ok(html.includes('title="Open CEO #276 chat"'))
-  assert.ok(html.includes('aria-label="Open CEO #276 chat"'))
-  assert.ok(html.includes('CEO #276'))
-  assert.ok(html.includes('Focus Todo &lt;MVP&gt;'))
+  // Status badge, Bot #num, and title are unified inside one open-item button; unbind-item stays a sibling button.
+  const openBtnMatch = html.match(/<div class="bot-item-line">\s*(<button\b[^>]*data-act="open-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*(<button\b[^>]*data-act="unbind-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*<\/div>/)
+  assert.ok(openBtnMatch, 'expected .bot-item-line to have open-item button followed by sibling unbind-item button')
+  const [, openBtnHtml, unbindBtnHtml] = openBtnMatch
+  assert.ok(openBtnHtml.includes('type="button"'))
+  assert.ok(openBtnHtml.includes('title="Open CEO #276 chat"'))
+  assert.ok(openBtnHtml.includes('aria-label="Open CEO #276 chat"'))
+  assert.ok(openBtnHtml.includes('bot-badge status-needs_you">Needs you</span>'))
+  assert.ok(openBtnHtml.includes('CEO #276'))
+  assert.ok(openBtnHtml.includes('Focus Todo &lt;MVP&gt;'))
+  assert.ok(!openBtnHtml.includes('unbind-item'))
+  assert.ok(unbindBtnHtml.includes('type="button"'))
+  assert.ok(unbindBtnHtml.includes('data-act="unbind-item" data-id="n1"'))
   assert.ok(html.includes('Approve PR #1?'))
-  assert.ok(html.includes('data-act="unbind-item" data-id="n1"'))
   // Row menu for a bound to-do offers Change/Unbind.
   const menuHtml = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, view: 'all' }, row: { kind: 'menu', id: 'n1' } }), NOW)
   assert.ok(menuHtml.includes('data-act="bind" data-id="n1"'))

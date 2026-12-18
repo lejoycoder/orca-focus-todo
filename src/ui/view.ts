@@ -766,9 +766,11 @@ function botItemStrip(todo: Todo): string {
         : ''
   return `<div class="bot-item-card${status ? ` card-status-${status}` : ''}">
     <div class="bot-item-line">
-      ${statusBadge(status)}
-      <button class="bot-ref" type="button" data-act="open-item" data-id="${e(todo.id)}" title="${e(openLabel)}" aria-label="${e(openLabel)}">${e(binding.botName)} #${binding.itemNumber}</button>
-      ${binding.title ? `<span class="bot-title grow truncate" title="${e(binding.title)}">${e(binding.title)}</span>` : '<span class="grow"></span>'}
+      <button class="bot-open grow" type="button" data-act="open-item" data-id="${e(todo.id)}" title="${e(openLabel)}" aria-label="${e(openLabel)}">
+        ${statusBadge(status)}
+        <span class="bot-ref">${e(binding.botName)} #${binding.itemNumber}</span>
+        ${binding.title ? `<span class="bot-title grow truncate" title="${e(binding.title)}">${e(binding.title)}</span>` : '<span class="grow"></span>'}
+      </button>
       ${todo.archivedAt === undefined ? `<button class="bot-unbind" type="button" data-act="unbind-item" data-id="${e(todo.id)}" title="Unbind ${e(binding.botName)} #${binding.itemNumber}" aria-label="Unbind ${e(binding.botName)} #${binding.itemNumber}">${icon('close')}</button>` : ''}
     </div>
     ${summaryHtml}
