@@ -86,13 +86,13 @@ test('statusBarOf stays visible with 0 open tasks and flags urgent ones', () => 
     visible: true,
     text: '1 to-do',
     tone: 'neutral',
-    tooltip: 'Next: Task a'
+    tooltip: 'Next: Task a — click to toggle Focus Todo'
   })
   assert.deepEqual(statusBarOf([todo('a'), todo('b', { priority: 'urgent' })]), {
     visible: true,
     text: '2 to-dos, 1 urgent',
     tone: 'danger',
-    tooltip: 'Next: Task b'
+    tooltip: 'Next: Task b — click to toggle Focus Todo'
   })
 })
 
@@ -122,7 +122,7 @@ test('a to-do needs the person when its bound bot item is needs_you', () => {
     visible: true,
     text: '2 to-dos, 1 needs you',
     tone: 'warning',
-    tooltip: 'Needs you: Task b'
+    tooltip: 'Needs you: Task b — click to toggle Focus Todo'
   })
   const two = [
     todo('b', { botItem: { ...binding, status: 'needs_you' } }),
@@ -132,7 +132,7 @@ test('a to-do needs the person when its bound bot item is needs_you', () => {
     visible: true,
     text: '2 to-dos, 2 need you, 1 urgent',
     tone: 'danger',
-    tooltip: 'Needs you: Task c'
+    tooltip: 'Needs you: Task c — click to toggle Focus Todo'
   })
 })
 

@@ -69,7 +69,7 @@ test('the list menu has no agent skill or inbox instructions, and offers vault a
   assert.ok(!html.includes('Let agents add to-dos'))
 })
 
-test('a card shows its bound Bot Item badge, jumpable Bot #num pill without copy-item-ref, title, summary, and unbind button', () => {
+test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summary, and unbind button', () => {
   const todos: Todo[] = [
     {
       id: 'n1',
@@ -122,18 +122,22 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill without copy
   // Needs you pinned under Needs you group heading.
   assert.ok(html.startsWith('<ul class="rows"><li class="group-label" role="presentation">Needs you<span class="count">1</span></li>'))
   assert.ok(html.indexOf('data-id="n1"') < html.indexOf('Everything else'))
-  // Status badges and jumpable Bot #num pill (no copy-item-ref).
+  // Status badges and jumpable Bot #num pill.
   assert.ok(html.includes('bot-badge status-needs_you">Needs you</span>'))
   assert.ok(html.includes('data-act="open-item" data-id="n1"'))
   assert.ok(html.includes('title="Open CEO #276 chat"'))
   assert.ok(html.includes('aria-label="Open CEO #276 chat"'))
   assert.ok(html.includes('CEO #276'))
-  assert.ok(!html.includes('copy-item-ref'))
   assert.ok(html.includes('Focus Todo &lt;MVP&gt;'))
   assert.ok(html.includes('Approve PR #1?'))
   assert.ok(html.includes('data-act="unbind-item" data-id="n1"'))
-  // Row menu also omits copy-item-ref.
+  // Row menu for a bound to-do offers Change/Unbind.
   const menuHtml = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, view: 'all' }, row: { kind: 'menu', id: 'n1' } }), NOW)
+  assert.ok(menuHtml.includes('data-act="bind" data-id="n1"'))
+  assert.ok(menuHtml.includes('Change Bot Item…'))
+  assert.ok(menuHtml.includes('data-act="unbind-item" data-id="n1"'))
+  // Regression guard: removed copy-item-ref action stays absent from both card and row menu.
+  assert.ok(!html.includes('copy-item-ref'))
   assert.ok(!menuHtml.includes('copy-item-ref'))
   assert.ok(!menuHtml.includes('Copy item:'))
   // Waiting summary.

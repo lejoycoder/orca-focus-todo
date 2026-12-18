@@ -298,11 +298,13 @@ export function statusBarOf(todos: readonly Todo[], today?: string): StatusBarSt
   if (overdue > 0) {
     parts.push(`${overdue} overdue`)
   }
+  const headline =
+    waiting.length > 0 ? `Needs you: ${titleOf(sortByPriority(waiting)[0])}` : `Next: ${titleOf(sortByPriority(open)[0])}`
   return {
     visible: true,
     text: parts.join(', '),
     tone: urgent > 0 || overdue > 0 ? 'danger' : waiting.length > 0 ? 'warning' : 'neutral',
-    tooltip: waiting.length > 0 ? `Needs you: ${titleOf(sortByPriority(waiting)[0])}` : `Next: ${titleOf(sortByPriority(open)[0])}`
+    tooltip: `${headline} — click to toggle Focus Todo`
   }
 }
 

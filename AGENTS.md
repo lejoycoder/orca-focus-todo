@@ -30,4 +30,4 @@ This runs strict TypeScript type-checking (via isolated temp typings), `orca plu
 - `src/worker/botItems.ts`: Local bot filtering, CLI JSON parsing (including `botId` / `chatId`), fallback `item show`, and `applyBotItems` status sync rules.
 - `src/worker/workspaces.ts`: Pure workspace matching for `no_workspace` fallback (`fallbackWorkspace` setting → last focused workspace → local Bot Home folder → first local workspace) and Bot Home lookup for `botItems.open`.
 - `src/worker.ts`: Background worker (20s Bot Item polling, persistent status bar, panel visibility tracking & toggle state machine, `botItems.open` direct jump, notifications, Obsidian vault sync, serialized `todos.change` / `prefs.change` queue).
-- `src/ui/`: Pure panel state (`state.ts`), HTML views (`view.ts`, with direct `open-item` jump and no `copy-item-ref`), and DOM/IPC wiring (`main.ts`).
+- `src/ui/`: Pure panel state (`state.ts`), panel visibility rules (`visibility.ts`), HTML views (`view.ts`, with direct `open-item` jump and no `copy-item-ref`), and DOM/IPC wiring (`main.ts`).

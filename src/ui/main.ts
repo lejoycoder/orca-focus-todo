@@ -52,6 +52,7 @@ import {
   type UiState,
   type View
 } from './state.ts'
+import { createVisibilityTracker, hasPanelLayoutSize, type PanelVisibilitySignals } from './visibility.ts'
 import {
   composer,
   header,
@@ -1734,28 +1735,68 @@ async function start(): Promise<void> {
     void loadSettings()
   })
 
-  let lastReportedVisible: boolean | null = null
-  const reportVisibility = (visible: boolean, force = false): void => {
-    if (!force && lastReportedVisible === visible) {
-      return
-    }
-    lastReportedVisible = visible
+  const visibilityTracker = createVisibilityTracker((visible) => {
     void orca.plugin.request('panel.visibility', { visible }).catch(() => undefined)
+  })
+  let intersecting: boolean | null = null
+  let hadLayoutSize = false
+  const readVisibilitySignals = (fromResize = false): PanelVisibilitySignals => {
+    const rect = document.documentElement?.getBoundingClientRect()
+    const dimensions = {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      ...(rect ? { rootWidth: rect.width, rootHeight: rect.height } : {})
+    }
+    const hasSize = hasPanelLayoutSize(dimensions)
+    if (fromResize && !hadLayoutSize && hasSize) {
+      // The iframe just grew back from 0x0 (e.g. display:none removed); clear stale
+      // false from IntersectionObserver until it re-measures on the next frame.
+      intersecting = null
+    }
+    hadLayoutSize = hasSize
+    return {
+      visibilityState: document.visibilityState,
+      ...dimensions,
+      intersecting
+    }
+  }
+  const syncVisibility = (force = false, fromResize = false): void => {
+    const { visible, changed } = visibilityTracker.update(readVisibilitySignals(fromResize), force)
+    if (!force && changed && visible) {
+      void loadBotItems(true, false)
+    }
   }
 
-  reportVisibility(document.visibilityState === 'visible', true)
+  syncVisibility(true)
   void loadProjects()
   // Refresh Bot Items on panel open so bound cards and the picker are immediately fresh.
   void loadBotItems(true, false)
-  document.addEventListener('visibilitychange', () => {
-    const visible = document.visibilityState === 'visible'
-    reportVisibility(visible)
-    if (visible) {
-      void loadBotItems(true, false)
-    }
+  document.addEventListener('visibilitychange', () => syncVisibility())
+  window.addEventListener('resize', () => syncVisibility(false, true))
+  const rootElement = document.documentElement
+  let resizeObserver: ResizeObserver | null = null
+  if (rootElement && typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(() => syncVisibility(false, true))
+    resizeObserver.observe(rootElement)
+  }
+  let intersectionObserver: IntersectionObserver | null = null
+  if (rootElement && typeof IntersectionObserver === 'function') {
+    intersectionObserver = new IntersectionObserver((entries) => {
+      const latest = entries[entries.length - 1]
+      if (!latest) {
+        return
+      }
+      intersecting = latest.isIntersecting
+      syncVisibility()
+    })
+    intersectionObserver.observe(rootElement)
+  }
+  window.addEventListener('pagehide', () => visibilityTracker.markHidden())
+  window.addEventListener('beforeunload', () => {
+    resizeObserver?.disconnect()
+    intersectionObserver?.disconnect()
+    visibilityTracker.markHidden()
   })
-  window.addEventListener('pagehide', () => reportVisibility(false))
-  window.addEventListener('beforeunload', () => reportVisibility(false))
 
   orca.on('workspace.created', () => void loadProjects())
   orca.on('workspace.removed', () => void loadProjects())

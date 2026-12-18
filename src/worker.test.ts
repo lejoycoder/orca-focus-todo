@@ -74,7 +74,7 @@ test('shows open tasks in the status bar and follows the stored list', async () 
     visible: true,
     text: '1 to-do, 1 urgent',
     tone: 'danger',
-    tooltip: 'Next: Write docs'
+    tooltip: 'Next: Write docs — click to toggle Focus Todo'
   })
 
   const stored = atom<unknown>('todos', [], { persist: 'storage' })
@@ -444,7 +444,7 @@ test('polls local Bot Items, notifies once on needs_you, updates status bar, and
     visible: true,
     text: '1 to-do, 1 needs you',
     tone: 'warning',
-    tooltip: 'Needs you: Finish Focus Todo'
+    tooltip: 'Needs you: Finish Focus Todo — click to toggle Focus Todo'
   })
 
   // Polling again while still needs_you does not spam another notification.
