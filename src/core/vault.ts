@@ -118,7 +118,7 @@ export interface ParsedNote {
 const ITEM = /^[-*+]\s+(?:\[([ xX])\](?:\s+|$))?(.*)$/
 const HEADING = /^#{1,6}\s+(.*?)\s*#*\s*$/
 /** The hidden part, wherever it is in the line: after the text, or at its end as first written. */
-const META = /\s*%%((?:[^%]|%(?!%))*)%%/
+const META = /\s*%%((?:[^%]|%(?!%))*)%%/g
 
 /** Percent-encode only whitespace, `%` and `#` so plain ASCII and Unicode bot names stay readable. */
 function encodeBotName(name: string): string {
@@ -133,37 +133,53 @@ function decodeBotName(raw: string): string {
   }
 }
 
-function parseMeta(text: string): Meta {
+function parseMeta(text: string): Meta | null {
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return null
+  }
   const meta: Meta = {}
-  for (const token of text.trim().split(/\s+/)) {
+  for (const token of trimmed.split(/\s+/)) {
     // The address comes first, bare, so a reader sees it.
     if (REF.test(token)) {
       meta.ref = token
       continue
     }
-    const [key, ...rest] = token.split(':')
-    const value = rest.join(':')
+    const colon = token.indexOf(':')
+    if (colon <= 0) {
+      return null
+    }
+    const key = token.slice(0, colon)
+    const value = token.slice(colon + 1)
     if (!value) {
-      continue
+      return null
     }
     if (key === 'id' || key === 'from') {
       meta[key] = value
-    } else if (key === 'ref' && REF.test(value)) {
-      meta.ref = value
-    } else if (key === 'color' && isHue(value)) {
-      meta.color = value
+    } else if (key === 'ref') {
+      if (REF.test(value)) {
+        meta.ref = value
+      }
+    } else if (key === 'color') {
+      if (isHue(value)) {
+        meta.color = value
+      }
     } else if (key === 'item') {
       const match = /^([^#\s]+)#([1-9]\d*)$/.exec(value)
       if (match) {
         meta.item = { botName: decodeBotName(match[1]), itemNumber: Number(match[2]) }
       }
-    } else if (key === 'uid' && /^[^\s%]+$/.test(value)) {
-      meta.uid = value
+    } else if (key === 'uid') {
+      if (/^[^\s%]+$/.test(value)) {
+        meta.uid = value
+      }
     } else if (key === 'created' || key === 'done' || key === 'archived') {
       const time = Number(value)
       if (Number.isFinite(time)) {
         meta[key] = time
       }
+    } else {
+      return null
     }
   }
   return meta
@@ -207,11 +223,21 @@ export function parseNote(source: string): ParsedNote {
     if (!current) {
       return
     }
-    // A `%%…%%` that names no to-do is the person's own comment, and part of the text.
-    const found = META.exec(current.head)
-    const meta = found ? parseMeta(found[1]) : {}
-    const comment = found && (meta.id || meta.ref) ? found : null
-    const first = (comment ? `${current.head.slice(0, comment.index)} ${current.head.slice(comment.index + comment[0].length)}` : current.head)
+    // A `%%…%%` that names no to-do (or contains unknown free-text tokens) is the person's own comment.
+    // Scan from the end so a comment inside the task text cannot shadow the real metadata block.
+    const matches = [...current.head.matchAll(META)]
+    let comment: RegExpMatchArray | null = null
+    let meta: Meta = {}
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const candidate = parseMeta(matches[i][1])
+      if (candidate && (candidate.id || candidate.ref)) {
+        comment = matches[i]
+        meta = candidate
+        break
+      }
+    }
+    const commentIndex = comment?.index ?? -1
+    const first = (comment && commentIndex >= 0 ? `${current.head.slice(0, commentIndex)} ${current.head.slice(commentIndex + comment[0].length)}` : current.head)
       .replace(/\s+/g, ' ')
       .trim()
     const body = tidyBlock(current.body).replace(/^\n+/, '')

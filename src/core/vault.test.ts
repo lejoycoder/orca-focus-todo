@@ -308,6 +308,55 @@ test('a comment of the person\'s own, naming no to-do, stays part of the text', 
   assert.ok(result.todos.some((todo) => todo.text === 'Ask about %%the thing%% later'))
 })
 
+test('a body comment containing % and id: does not hijack metadata across two syncVault rounds', () => {
+  const pair: Todo[] = [
+    { id: 't1', text: 'Ask about %%50% id:t2%% later', done: false, createdAt: 1 },
+    { id: 't2', text: 'Keep second todo intact', done: false, createdAt: 2 }
+  ]
+  const oneList = [{ id: 'default', title: 'Home' }]
+
+  const round1 = run({ todos: pair, lists: oneList })
+  assert.deepEqual(round1.todos, pair)
+
+  const round2 = run({ todos: round1.todos, lists: oneList, files: round1.writes, base: round1.base })
+  assert.deepEqual(round2.writes, [])
+  assert.deepEqual(round2.deletes, [])
+  assert.deepEqual(round2.todos, pair)
+
+  const fresh = run({ todos: [], lists: oneList, files: round1.writes, base: null })
+  assert.deepEqual(fresh.todos, pair)
+
+  // A new line typed directly in Obsidian with free text + id: inside %%...%% stays plain text.
+  const typed = edit(round1.writes, 'Home.md', (text) => `${text}- [ ] Draft %%50% id:t2%% note\n`)
+  const withTyped = run({ todos: round1.todos, lists: oneList, files: typed, base: round1.base })
+  assert.deepEqual(withTyped.todos.slice(0, 2), pair)
+  assert.equal(withTyped.todos.length, 3)
+  assert.equal(withTyped.todos[2].text, 'Draft %%50% id:t2%% note')
+})
+
+test('a body comment containing %%id:t2%% keeps real trailing metadata and preserves the body comment', () => {
+  const pair: Todo[] = [
+    { id: 't1', text: 'Reference %%id:t2%% in body', done: false, createdAt: 1 },
+    { id: 't2', text: 'Second todo stays separate', done: false, createdAt: 2 }
+  ]
+  const oneList = [{ id: 'default', title: 'Home' }]
+
+  const round1 = run({ todos: pair, lists: oneList })
+  const round2 = run({ todos: round1.todos, lists: oneList, files: round1.writes, base: round1.base })
+  assert.deepEqual(round2.writes, [])
+  assert.deepEqual(round2.deletes, [])
+  assert.deepEqual(round2.todos, pair)
+
+  const parsed = parseNote(round1.writes[0].text)
+  assert.deepEqual(
+    parsed.items.map((item) => ({ id: item.meta.id, created: item.meta.created, first: item.first })),
+    [
+      { id: 't1', created: 1, first: 'Reference %%id:t2%% in body' },
+      { id: 't2', created: 2, first: 'Second todo stays separate' }
+    ]
+  )
+})
+
 test('a line typed in the vault is a new to-do, with its markers read', () => {
   const { files, base } = first()
   const typed = edit(files, 'Work.md', (text) => `${text}Call the bank !urgent #money due:tomorrow\n- [ ] Book flights\n`)
