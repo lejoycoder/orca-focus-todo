@@ -55,10 +55,11 @@ test('the header shows Focus Todo, refresh button, counts, and lights the filter
   assert.ok(header(stateOf({ todos: late }), NOW).includes('<span class="overdue">1 overdue</span>'))
 })
 
-test('the list menu has no agent skill or inbox instructions, and offers vault and auto-tick toggle', () => {
+test('the list menu has no agent skill, inbox, or Obsidian vault controls, and offers auto-tick toggle', () => {
   const prefs = { ...DEFAULT_PREFS, lists: [...DEFAULT_PREFS.lists, { id: 'work', title: 'Work' }], list: 'default' }
   const html = listsPopover(stateOf({ prefs, listsMore: true }))
-  assert.ok(html.includes('data-act="vault-edit"'))
+  assert.ok(!html.includes('vault-edit'))
+  assert.ok(!html.includes('Obsidian vault'))
   assert.ok(html.includes('data-act="auto-tick-toggle"'))
   assert.ok(html.includes('data-act="export-markdown"'))
   assert.ok(html.includes('data-act="export-json"'))
@@ -200,7 +201,7 @@ test('the composer and editor support binding a Bot Item and retain all core fie
   assert.ok(editing.includes('data-act="form-bind-toggle" data-scope="edit"'))
 })
 
-test('core UI regions (filter, summary, progress, folding, slash, toast, vault form) stay intact', () => {
+test('core UI regions (filter, summary, progress, folding, slash, toast) stay intact', () => {
   const filterHtml = filterPopover(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenProjects: ['web'], hiddenPriorities: ['low'] } }))
   assert.equal(count(filterHtml, 'data-act="filter-project"'), 3)
   assert.equal(count(filterHtml, 'data-act="filter-priority"'), 5)
@@ -209,6 +210,83 @@ test('core UI regions (filter, summary, progress, folding, slash, toast, vault f
   assert.equal(isLong('x'.repeat(600)), true)
   assert.equal(count(slashMenu(matchSlash('list'), 1), 'class="menu-item slash-item"'), 3)
   assert.ok(toast(stateOf({ toast: { tone: 'neutral', text: 'Deleted.', undo: [] } })).includes('data-act="undo">Undo</button>'))
-  const vaultEdit = listsPopover(stateOf({ vaultFolder: 'D:\\Vault', editingVault: true }))
-  assert.ok(vaultEdit.includes('data-input="vault" value="D:\\Vault"'))
+})
+
+test('top category pill bar renders 全部 + category pills with open counts, drop targets, and quick add', () => {
+  const prefs = {
+    ...DEFAULT_PREFS,
+    lists: [
+      { id: 'default', title: '默认' },
+      { id: 'work', title: '工作' },
+      { id: 'life', title: '生活' }
+    ],
+    list: 'work'
+  }
+  const todos: Todo[] = [
+    { id: 'a', text: 'Default open', done: false, createdAt: NOW },
+    { id: 'b', text: 'Work open 1', done: false, createdAt: NOW, list: 'work' },
+    { id: 'c', text: 'Work open 2', done: false, createdAt: NOW, list: 'work' },
+    { id: 'd', text: 'Work done', done: true, createdAt: NOW, list: 'work' }
+  ]
+  const html = header(stateOf({ todos, prefs, allLists: false }), NOW)
+  assert.ok(html.includes('class="category-bar"'))
+  assert.ok(html.includes('data-act="list-all"'))
+  assert.ok(html.includes('>全部<span class="pill-count">3</span>'))
+  assert.ok(html.includes('data-act="list-pick" data-value="default" data-drop-list="default"'))
+  assert.ok(html.includes('<span class="truncate">默认</span><span class="pill-count">1</span>'))
+  assert.ok(html.includes('data-act="list-pick" data-value="work" data-drop-list="work"'))
+  assert.ok(html.includes('<span class="truncate">工作</span><span class="pill-count">2</span>'))
+  assert.ok(html.includes('data-act="list-pick" data-value="life" data-drop-list="life"'))
+  assert.ok(html.includes('<span class="truncate">生活</span><span class="pill-count">0</span>'))
+  assert.ok(html.includes('data-act="list-new"'))
+
+  // Category delete confirm explains tasks move to default instead of being deleted.
+  const confirmHtml = listsPopover(stateOf({ todos, prefs, confirmList: 'work' }))
+  assert.ok(confirmHtml.includes('默认'))
+  assert.ok(!confirmHtml.includes('and its'))
+
+  // New and Edit forms both offer the category picker when multiple categories exist.
+  const addHtml = composer(stateOf({ todos, prefs, adding: true, draft: { ...EMPTY_FORM, list: 'work' } }))
+  assert.ok(addHtml.includes('data-act="picker-toggle" data-value="list" data-scope="add"'))
+  const editHtml = list(stateOf({ todos, prefs, row: { kind: 'edit', id: 'b', form: formOf(todos[1]) } }), NOW)
+  assert.ok(editHtml.includes('data-act="picker-toggle" data-value="list" data-scope="edit"'))
+})
+
+test('全部 view renders Needs you pinned above collapsible category groups', () => {
+  const prefs = {
+    ...DEFAULT_PREFS,
+    lists: [
+      { id: 'default', title: '默认' },
+      { id: 'work', title: '工作' },
+      { id: 'life', title: '生活' }
+    ],
+    list: 'default',
+    collapsedLists: ['work']
+  }
+  const todos: Todo[] = [
+    { id: 'd1', text: 'Default task', done: false, createdAt: NOW },
+    { id: 'w1', text: 'Hidden work task', done: false, createdAt: NOW, list: 'work' },
+    {
+      id: 'n1',
+      text: 'Urgent bot approval',
+      done: false,
+      createdAt: NOW,
+      list: 'work',
+      botItem: { botName: 'CEO', itemNumber: 280, status: 'needs_you', title: 'Approve PR' }
+    },
+    { id: 'l1', text: 'Life task', done: false, createdAt: NOW, list: 'life' }
+  ]
+  const html = list(stateOf({ todos, prefs, allLists: true }), NOW)
+  // Needs you pinned above all category groups even though 'work' is collapsed.
+  assert.ok(html.includes('Needs you<span class="count">1</span>'))
+  assert.ok(html.includes('data-id="n1"'))
+  assert.ok(html.indexOf('data-id="n1"') < html.indexOf('data-act="group-toggle"'))
+  // Category group headers with collapse toggle and counts.
+  assert.ok(html.includes('data-act="group-toggle" data-value="default" aria-expanded="true"'))
+  assert.ok(html.includes('data-act="group-toggle" data-value="work" aria-expanded="false"'))
+  assert.ok(html.includes('data-act="group-toggle" data-value="life" aria-expanded="true"'))
+  // Expanded groups render their tasks; collapsed group ('work') hides w1.
+  assert.ok(html.includes('data-id="d1"'))
+  assert.ok(html.includes('data-id="l1"'))
+  assert.ok(!html.includes('data-id="w1"'))
 })

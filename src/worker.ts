@@ -1,18 +1,31 @@
 // The plugin's worker. Because the manifest has a status bar item, Orca keeps it running while
 // the plugin is enabled. It keeps the status bar in step with the task list, polls local Orca Bot
-// Items for live status updates, syncs with an optional Obsidian vault folder, and runs due/archive chores.
+// Items for live status updates, syncs with local store.json, and runs due/archive chores.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { applyChange, parseChange } from './core/listChange.ts'
-import { parseRefState, REFS_KEY, withRefs } from './core/refs.ts'
+import { parseRefState, REFS_KEY } from './core/refs.ts'
+import {
+  emptyStore,
+  normalizeStore,
+  parseLists,
+  STORE_SCHEMA_VERSION,
+  storeSignature,
+  type FocusTodoStore
+} from './core/store.ts'
 import { dayOf, parseTodos, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
 import { PREFS_KEY, TODOS_KEY, type Todo } from './core/types.ts'
-import { parseBase, syncVault } from './core/vault.ts'
 import type { BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
-import { parsePrefs } from './ui/state.ts'
 import { applyBotItems, fetchBotItems, parseBotItem, parseLocalBots } from './worker/botItems.ts'
 import { autoArchive, dueReminder, parseSettings, type Reminded, type Settings } from './worker/chores.ts'
 import { runOrcaCli, type OrcaCli } from './worker/cli.ts'
-import { vaultDiskAt, type VaultDisk } from './worker/vault.ts'
+import {
+  readStoreFile,
+  resolveStoreDir,
+  updateStoreFile,
+  watchStoreFile,
+  withStoreLock,
+  writeStoreFile
+} from './worker/store.ts'
 import {
   findBotHomeWorkspace,
   isNoWorkspaceError,
@@ -24,14 +37,11 @@ const PLUGIN_ID = 'orca-focus-todo'
 const PANEL_ID = 'focus-todo'
 const STATUS_BAR_ITEM = 'open'
 const REMINDED_KEY = 'reminded'
-/** What was in step with the vault folder at the last sync. */
-const VAULT_KEY = 'vault'
 
-/** Polling intervals: Bot Items every 20s, chores every 60s, Obsidian vault every 5s. */
+/** Polling intervals: Bot Items every 20s, chores every 60s. */
 const BOT_ITEMS_MS = 20_000
 const BOT_ITEMS_CACHE_MS = 15_000
 const CHORES_MS = 60_000
-const VAULT_MS = 5_000
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -64,10 +74,14 @@ export function groupProjects(workspaces: readonly ListedWorkspace[]): OrcaProje
 }
 
 export interface WorkerOptions {
-  /** The vault folder on disk; tests stand in for it. */
-  vaultDisk?: (folder: string) => VaultDisk
   /** Whether to keep looking on timers. Tests turn them off and call for a look themselves. */
   timers?: boolean
+  /** Override store directory (defaults to ORCA_FOCUS_TODO_DIR or ~/.orca/focus-todo). */
+  storeDir?: string
+  /** Whether to watch store.json for external CLI updates. Defaults to true. */
+  watch?: boolean
+  /** Debounce duration for the store directory watcher (ms). */
+  watchDebounceMs?: number
 }
 
 /** What a test may ask the worker to do now, instead of waiting for its timers. */
@@ -75,13 +89,13 @@ export interface WorkerHandle {
   /** A worker module is a bag of exports. */
   [key: string]: unknown
   default: (orca: OrcaWorkerApi) => void
-  deactivate: () => void
-  /** One pass over Bot Items, chores and the vault. */
+  deactivate: () => Promise<void> | void
+  /** One pass over Bot Items and chores. */
   look: () => Promise<void>
 }
 
 export function createWorker(cli: OrcaCli, options: WorkerOptions = {}): WorkerHandle {
-  let stop = (): void => undefined
+  let stop: () => Promise<void> | void = () => undefined
   let look = async (): Promise<void> => undefined
   return {
     default(orca) {
@@ -99,21 +113,24 @@ export default worker.default
 /** Orca awaits this before it stops the worker. */
 export const deactivate = worker.deactivate
 
-function newId(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-}
-
 function start(
   orca: OrcaWorkerApi,
   cli: OrcaCli,
   options: WorkerOptions
-): { stop: () => void; look: () => Promise<void> } {
+): { stop: () => Promise<void>; look: () => Promise<void> } {
+  const storeDir = resolveStoreDir(options.storeDir)
+  let stopped = false
+  let lastSignature = ''
+
   async function loadTodos(): Promise<Todo[]> {
     return parseTodos(await orca.storage.get(TODOS_KEY))
   }
 
   let shown = ''
   async function refreshStatusBar(): Promise<void> {
+    if (stopped) {
+      return
+    }
     try {
       const state = statusBarOf(await loadTodos(), dayOf(Date.now()))
       const signature = JSON.stringify(state)
@@ -149,51 +166,131 @@ function start(
     }
   }
 
-  // Serialized storage write queue: panel edits, bot item syncs, chores and vault syncs never overwrite each other.
-  let queue: Promise<unknown> = Promise.resolve()
-  function changeTodos(change: (todos: Todo[]) => readonly Todo[] | Promise<readonly Todo[]>): Promise<void> {
-    const run = queue.then(async () => {
-      const before = await loadTodos()
-      const after = await change(before)
-      if (after !== before) {
-        await orca.storage.set(TODOS_KEY, after as never)
-      }
-    })
-    queue = run.catch(() => undefined)
-    return run
+  async function syncStorageFromStore(store: FocusTodoStore): Promise<void> {
+    const [storedTodos, storedRefs, storedPrefs] = await Promise.all([
+      orca.storage.get(TODOS_KEY),
+      orca.storage.get(REFS_KEY),
+      orca.storage.get(PREFS_KEY)
+    ])
+    if (JSON.stringify(storedTodos) !== JSON.stringify(store.todos)) {
+      await orca.storage.set(TODOS_KEY, store.todos as never)
+    }
+    if (JSON.stringify(storedRefs) !== JSON.stringify(store.refs)) {
+      await orca.storage.set(REFS_KEY, store.refs as never)
+    }
+    const beforePrefs =
+      storedPrefs && typeof storedPrefs === 'object' && !Array.isArray(storedPrefs)
+        ? (storedPrefs as Record<string, unknown>)
+        : {}
+    const currentListId = typeof beforePrefs.list === 'string' ? beforePrefs.list : undefined
+    const listValid = currentListId ? store.lists.some((item) => item.id === currentListId) : true
+    const listsDiffer = JSON.stringify(beforePrefs.lists) !== JSON.stringify(store.lists)
+    if (listsDiffer || !listValid) {
+      const nextList = listValid && currentListId ? currentListId : store.lists[0].id
+      await orca.storage.set(PREFS_KEY, { ...beforePrefs, lists: store.lists, list: nextList } as never)
+    }
   }
 
-  function changePrefs(change: (prefs: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
-    const run = queue.then(async () => {
+  // Serialized store & storage write queue: startup migration, panel edits, external CLI syncs,
+  // bot item syncs, and chores never overwrite each other.
+  let queue: Promise<unknown> = Promise.resolve()
+
+  function enqueue<T>(run: () => Promise<T>): Promise<T> {
+    const task = queue.then(run)
+    queue = task.catch(() => undefined)
+    return task
+  }
+
+  async function initStore(): Promise<void> {
+    await withStoreLock(storeDir, async () => {
+      const existing = await readStoreFile(storeDir)
+      if (!existing) {
+        const [storedTodos, storedPrefs, storedRefs] = await Promise.all([
+          orca.storage.get(TODOS_KEY),
+          orca.storage.get(PREFS_KEY),
+          orca.storage.get(REFS_KEY)
+        ])
+        const rawPrefs =
+          storedPrefs && typeof storedPrefs === 'object' && !Array.isArray(storedPrefs)
+            ? (storedPrefs as Record<string, unknown>)
+            : {}
+        const migrated = normalizeStore({
+          schemaVersion: STORE_SCHEMA_VERSION,
+          lists: parseLists(rawPrefs),
+          todos: parseTodos(storedTodos),
+          refs: parseRefState(storedRefs)
+        })
+        await writeStoreFile(storeDir, migrated)
+        lastSignature = storeSignature(migrated)
+        await syncStorageFromStore(migrated)
+        return
+      }
+      const normalized = normalizeStore(existing)
+      if (storeSignature(normalized) !== storeSignature(existing)) {
+        await writeStoreFile(storeDir, normalized)
+      }
+      lastSignature = storeSignature(normalized)
+      await syncStorageFromStore(normalized)
+    })
+    await refreshStatusBar()
+  }
+
+  void enqueue(initStore).catch((error: unknown) => orca.log(`store init failed: ${messageOf(error)}`))
+
+  function changeTodos(change: (todos: Todo[]) => readonly Todo[] | Promise<readonly Todo[]>): Promise<void> {
+    return enqueue(async () => {
+      const saved = await updateStoreFile(storeDir, async (current) => {
+        const base = current ?? emptyStore()
+        const after = await change(base.todos)
+        return after === base.todos ? base : { ...base, todos: [...after] }
+      })
+      lastSignature = storeSignature(saved)
+      await syncStorageFromStore(saved)
+    })
+  }
+
+  function changePrefs(
+    patch: Record<string, unknown>,
+    change: (prefs: Record<string, unknown>) => Record<string, unknown>
+  ): Promise<void> {
+    return enqueue(async () => {
       const stored = await orca.storage.get(PREFS_KEY)
       const before = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {}
       const after = change(before)
-      if (JSON.stringify(after) !== JSON.stringify(before)) {
-        await orca.storage.set(PREFS_KEY, after as never)
+      if ('lists' in patch) {
+        const nextLists = parseLists({ lists: after.lists })
+        const saved = await updateStoreFile(storeDir, (current) => {
+          const base = current ?? emptyStore()
+          return { ...base, lists: nextLists }
+        })
+        lastSignature = storeSignature(saved)
+        const nextList =
+          typeof after.list === 'string' && saved.lists.some((item) => item.id === after.list)
+            ? after.list
+            : saved.lists[0].id
+        await orca.storage.set(PREFS_KEY, { ...after, lists: saved.lists, list: nextList } as never)
+        await syncStorageFromStore(saved)
+        return
+      }
+      const disk = await readStoreFile(storeDir)
+      const lists = disk ? disk.lists : parseLists(after)
+      const nextList =
+        typeof after.list === 'string' && lists.some((item) => item.id === after.list) ? after.list : lists[0].id
+      const merged = { ...after, lists, list: nextList }
+      if (JSON.stringify(merged) !== JSON.stringify(before)) {
+        await orca.storage.set(PREFS_KEY, merged as never)
       }
     })
-    queue = run.catch(() => undefined)
-    return run
   }
 
   orca.panels.handle('prefs.change', ({ patch }) =>
     attempt(async () => {
-      const fields = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}
-      await changePrefs((prefs) => ({ ...prefs, ...fields }))
+      const fields =
+        patch && typeof patch === 'object' && !Array.isArray(patch) ? (patch as Record<string, unknown>) : {}
+      await changePrefs(fields, (prefs) => ({ ...prefs, ...fields }))
       return {}
     })
   )
-
-  async function withAddresses(todos: readonly Todo[]): Promise<readonly Todo[]> {
-    const given = withRefs(todos, parseRefState(await orca.storage.get(REFS_KEY)))
-    if (!given.changed) {
-      return todos
-    }
-    await orca.storage.set(REFS_KEY, given.state as never)
-    return given.todos
-  }
-
-  void changeTodos(withAddresses).catch((error: unknown) => orca.log(`addresses failed: ${messageOf(error)}`))
 
   // --- workspace tracking, panel toggle & quick add ----------------------------------------
 
@@ -350,10 +447,6 @@ function start(
     composePending = false
     return { pending }
   })
-
-  orca.panels.handle('vault.check', async ({ folder }) => ({
-    exists: await (options.vaultDisk ?? vaultDiskAt)(folder).exists()
-  }))
 
   orca.panels.handle('todos.change', (change) =>
     attempt(async () => {
@@ -534,7 +627,7 @@ function start(
     }
   })
 
-  // --- chores & Obsidian vault sync --------------------------------------------------------
+  // --- chores ------------------------------------------------------------------------------
 
   async function chores(): Promise<void> {
     const { archiveAfterDays, dueReminders } = await settings()
@@ -555,85 +648,53 @@ function start(
     }
   }
 
-  let vaultSaid = ''
-  const sayOnce = (text: string): void => {
-    if (text && text !== vaultSaid) {
-      text.split('\n').forEach((line) => orca.log(line))
-    }
-    vaultSaid = text
-  }
-
-  async function syncWithVault(): Promise<void> {
-    const { vaultFolder } = await settings()
-    if (!vaultFolder) {
-      return
-    }
-    const disk = (options.vaultDisk ?? vaultDiskAt)(vaultFolder)
-    if (!(await disk.exists())) {
-      sayOnce(`vault folder ${vaultFolder} is not there: not syncing`)
-      return
-    }
-    let moved: { title: string; count: number }[] = []
-    let firstList = ''
-    await changeTodos(async (todos) => {
-      const [files, storedPrefs, storedBase] = await Promise.all([
-        disk.read(),
-        orca.storage.get(PREFS_KEY),
-        orca.storage.get(VAULT_KEY)
-      ])
-      const prefs = parsePrefs(storedPrefs)
-      const now = Date.now()
-      const result = syncVault({
-        folder: vaultFolder,
-        todos,
-        lists: prefs.lists,
-        files,
-        base: parseBase(storedBase),
-        newId,
-        now,
-        today: dayOf(now)
-      })
-      for (const name of result.deletes) {
-        await disk.remove(name)
-      }
-      for (const file of result.writes) {
-        await disk.write(file)
-      }
-      if (result.writes.length + result.deletes.length > 0) {
-        orca.log(`vault: wrote ${result.writes.length} note(s), removed ${result.deletes.length}`)
-      }
-      if (JSON.stringify(result.lists) !== JSON.stringify(prefs.lists)) {
-        const raw = storedPrefs && typeof storedPrefs === 'object' ? storedPrefs : {}
-        const list = result.lists.some((item) => item.id === prefs.list) ? prefs.list : result.lists[0].id
-        await orca.storage.set(PREFS_KEY, { ...raw, lists: result.lists, list } as never)
-      }
-      if (JSON.stringify(result.base) !== JSON.stringify(storedBase)) {
-        await orca.storage.set(VAULT_KEY, result.base as never)
-      }
-      sayOnce(result.notes.join('\n'))
-      moved = result.moved
-      firstList = result.lists[0]?.title ?? ''
-      return JSON.stringify(result.todos) === JSON.stringify(todos) ? todos : withAddresses(result.todos)
-    })
-    if (moved.length > 0) {
-      const what = moved.map(({ title, count }) => `"${title}" (${count} to-do${count === 1 ? '' : 's'})`).join(', ')
-      await orca.host.call('notifications.show', {
-        title: moved.length === 1 ? 'A list was removed in Obsidian' : 'Lists were removed in Obsidian',
-        body: `${what}: moved to "${firstList}".`
-      })
-    }
-  }
-
   const guarded = (name: string, run: () => Promise<unknown>) => (): Promise<void> =>
     run()
       .then(() => undefined)
       .catch((error: unknown) => orca.log(`${name} failed: ${messageOf(error)}`))
   const lookAtBotItems = guarded('bot items', syncBotItems)
   const lookAtClock = guarded('chores', chores)
-  const lookAtVault = guarded('vault', syncWithVault)
+
+  async function syncExternalStore(): Promise<boolean> {
+    return enqueue(async () => {
+      if (stopped) {
+        return false
+      }
+      const disk = await readStoreFile(storeDir)
+      if (!disk) {
+        return false
+      }
+      const normalized = normalizeStore(disk)
+      const sig = storeSignature(normalized)
+      if (sig === lastSignature) {
+        return false
+      }
+      if (storeSignature(normalized) !== storeSignature(disk)) {
+        const written = await updateStoreFile(storeDir, (current) => normalizeStore(current ?? normalized))
+        lastSignature = storeSignature(written)
+        await syncStorageFromStore(written)
+      } else {
+        lastSignature = sig
+        await syncStorageFromStore(normalized)
+      }
+      await refreshStatusBar()
+      return true
+    })
+  }
+
+  const onExternalChange = guarded('store sync', async () => {
+    const changed = await syncExternalStore()
+    if (changed && !stopped) {
+      await Promise.all([lookAtBotItems(), lookAtClock()])
+    }
+  })
+
+  const storeWatcher =
+    options.watch === false
+      ? null
+      : watchStoreFile(storeDir, () => void onExternalChange(), options.watchDebounceMs)
 
   const settingsWatch = orca.settings.onDidChange(() => {
-    void lookAtVault()
     void lookAtBotItems()
   })
 
@@ -642,13 +703,11 @@ function start(
       ? []
       : [
           setInterval(() => void lookAtBotItems(), BOT_ITEMS_MS),
-          setInterval(() => void lookAtClock(), CHORES_MS),
-          setInterval(() => void lookAtVault(), VAULT_MS)
+          setInterval(() => void lookAtClock(), CHORES_MS)
         ]
   if (options.timers !== false) {
     void lookAtBotItems()
     void lookAtClock()
-    void lookAtVault()
   }
 
   // --- local workspaces --------------------------------------------------------------------
@@ -670,15 +729,18 @@ function start(
   )
 
   return {
-    stop() {
+    async stop() {
+      stopped = true
+      storeWatcher?.close()
       timers.forEach((timer) => clearInterval(timer))
       settingsWatch.dispose()
       workspaceWatch.dispose()
+      await queue
     },
     async look() {
+      await syncExternalStore()
       await lookAtBotItems()
       await lookAtClock()
-      await lookAtVault()
     }
   }
 }

@@ -1988,7 +1988,7 @@ button.meta-item:hover {
   padding-left: 9px;
 }
 
-/* The vault folder, in the list menu: its item shows the folder, its form sets it. */
+/* Two-line menu items in the category/settings popover. */
 .menu-two {
   display: flex;
   flex-direction: column;
@@ -2027,4 +2027,148 @@ button.meta-item:hover {
   display: flex;
   justify-content: flex-end;
   gap: 4px;
+}
+
+/* --- top category pill bar & collapsible groups in 全部 view -------------------------------- */
+
+.category-bar {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 2px calc(var(--pad) - 8px) 2px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.category-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.cat-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 140px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s,
+    box-shadow 0.12s;
+}
+
+.cat-pill:hover {
+  background: var(--subtle-strong);
+  border-color: var(--edge-strong);
+  color: var(--orca-foreground);
+}
+
+.cat-pill.active {
+  background: var(--orca-foreground);
+  border-color: var(--orca-foreground);
+  color: var(--orca-background);
+}
+
+.cat-pill .pill-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--subtle-strong);
+  color: var(--dim);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+.cat-pill.active .pill-count {
+  background: color-mix(in srgb, var(--orca-background) 20%, transparent);
+  color: var(--orca-background);
+}
+
+.cat-pill.cat-add {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+  border-style: dashed;
+}
+
+.cat-pill.cat-add .icon {
+  width: 12px;
+  height: 12px;
+}
+
+body.is-dragging .cat-pill[data-drop-list] {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--orca-ring) 65%, var(--edge));
+}
+
+.cat-pill.drop-target {
+  border-style: solid !important;
+  border-color: var(--orca-ring) !important;
+  background: color-mix(in srgb, var(--orca-ring) 22%, var(--surface)) !important;
+  color: var(--orca-foreground) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--orca-ring) 32%, transparent);
+}
+
+.group-label.group-needs-you {
+  color: var(--high);
+}
+
+.cat-group-head {
+  list-style: none;
+  margin-top: 6px;
+}
+
+.cat-group-head:first-child {
+  margin-top: 0;
+}
+
+.cat-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--dim);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.cat-group-toggle:hover {
+  background: var(--subtle);
+  color: var(--orca-foreground);
+}
+
+.cat-group-toggle .group-caret {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.14s ease;
+}
+
+.cat-group-head.collapsed .group-caret {
+  transform: rotate(-90deg);
+}
+
+.cat-group-title {
+  color: var(--orca-foreground);
+}
+
+.cat-group-toggle .count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--subtle-strong);
+  font-size: 10.5px;
+  line-height: 16px;
 }

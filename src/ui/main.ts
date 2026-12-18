@@ -26,6 +26,7 @@ import {
   initialState,
   listTodos,
   moveTodo,
+  moveTodoToCategory,
   NO_PROJECT,
   nudgeTodo,
   parseDraft,
@@ -33,6 +34,7 @@ import {
   patchTodo,
   projectChoices,
   removeList,
+  removeListFallback,
   removeTodos,
   renameList,
   setArchived,
@@ -549,9 +551,14 @@ function submitForm(scope: string): void {
   }
   state.formBind = null
   if (scope === 'add') {
-    setTodos(addTodo(state.todos, form, newId(), Date.now(), state.prefs.list))
+    const targetList = form.list && state.prefs.lists.some((item) => item.id === form.list) ? form.list : state.prefs.list
+    setTodos(addTodo(state.todos, { ...form, list: targetList }, newId(), Date.now(), targetList))
     const project = (form.custom ? form.customProject : form.project).trim()
-    state.draft = withListProject({ ...EMPTY_FORM, project }, currentList(state.prefs), projectChoices(state))
+    state.draft = withListProject(
+      { ...EMPTY_FORM, project, list: state.prefs.list },
+      currentList(state.prefs),
+      projectChoices(state)
+    )
     save(DRAFT_KEY, state.draft)
     state.adding = false
   } else if (form.id) {
@@ -632,8 +639,16 @@ let dragged: string | null = null
 function clearDropMarks(): void {
   document.body.classList.remove('is-dragging')
   document
-    .querySelectorAll('.drop-before, .drop-after, .dragging')
-    .forEach((row) => row.classList.remove('drop-before', 'drop-after', 'dragging'))
+    .querySelectorAll('.drop-before, .drop-after, .dragging, .drop-target')
+    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'dragging', 'drop-target'))
+}
+
+function dropCategoryPill(event: DragEvent): HTMLElement | null {
+  if (!dragged) {
+    return null
+  }
+  const pill = (event.target as HTMLElement).closest<HTMLElement>('[data-drop-list]')
+  return pill?.dataset.dropList ? pill : null
 }
 
 function dropPlace(event: DragEvent): { row: HTMLElement; place: 'before' | 'after' } | null {
@@ -668,10 +683,17 @@ document.addEventListener('dragstart', (event) => {
 })
 
 document.addEventListener('dragover', (event) => {
-  const drop = dropPlace(event)
   document
-    .querySelectorAll('.drop-before, .drop-after')
-    .forEach((row) => row.classList.remove('drop-before', 'drop-after'))
+    .querySelectorAll('.drop-before, .drop-after, .drop-target')
+    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'drop-target'))
+  const pill = dropCategoryPill(event)
+  if (pill && event.dataTransfer) {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    pill.classList.add('drop-target')
+    return
+  }
+  const drop = dropPlace(event)
   if (drop && event.dataTransfer) {
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
@@ -680,10 +702,24 @@ document.addEventListener('dragover', (event) => {
 })
 
 document.addEventListener('drop', (event) => {
-  const drop = dropPlace(event)
+  const pill = dropCategoryPill(event)
+  const drop = pill ? null : dropPlace(event)
   const id = dragged
   dragged = null
   clearDropMarks()
+  if (pill && id && pill.dataset.dropList) {
+    event.preventDefault()
+    const targetListId = pill.dataset.dropList
+    const before = state.todos
+    const next = moveTodoToCategory(before, state.prefs.lists, id, targetListId)
+    if (next !== before) {
+      const name = state.prefs.lists.find((candidate) => candidate.id === targetListId)?.title ?? 'the category'
+      setTodos([...next])
+      render()
+      showToast('neutral', `Moved to ${name}.`, before)
+    }
+    return
+  }
   if (drop && id && drop.row.dataset.id) {
     event.preventDefault()
     reorder(moveTodo(state.todos, shownTodos(), id, drop.row.dataset.id, drop.place))
@@ -695,36 +731,7 @@ document.addEventListener('dragend', () => {
   clearDropMarks()
 })
 
-// --- settings: vault folder & autoTickOnItemDone -------------------------------------------
-
-function startVaultEdit(): void {
-  state.editingVault = true
-  render(['header'])
-  const input = document.querySelector<HTMLInputElement>('[data-input="vault"]')
-  input?.focus()
-  input?.select()
-}
-
-async function saveVault(): Promise<void> {
-  const input = document.querySelector<HTMLInputElement>('[data-input="vault"]')
-  const folder = (input?.value ?? '').trim().replace(/^"(.*)"$/, '$1').trim()
-  if (folder) {
-    const check = await orca.plugin.request('vault.check', { folder }).catch(() => null)
-    if (check && !check.exists) {
-      return showToast('danger', `There is no folder at ${folder}. Make it in your vault first, then save.`)
-    }
-  }
-  try {
-    await orca.settings.set('vaultFolder', folder)
-  } catch (error) {
-    return showToast('danger', `Could not save the vault folder: ${report(error)}`)
-  }
-  state.vaultFolder = folder
-  state.editingVault = false
-  state.popover = null
-  render(['header', 'summary'])
-  showToast('success', folder ? `Syncing the lists with ${folder}` : 'Vault sync is off')
-}
+// --- settings: autoTickOnItemDone ----------------------------------------------------------
 
 async function toggleAutoTick(): Promise<void> {
   const next = !state.autoTickOnItemDone
@@ -739,16 +746,11 @@ async function toggleAutoTick(): Promise<void> {
 }
 
 async function loadSettings(): Promise<void> {
-  const [vault, autoTick] = await Promise.all([
-    orca.settings.get('vaultFolder').catch(() => undefined),
-    orca.settings.get('autoTickOnItemDone').catch(() => undefined)
-  ])
-  const folder = typeof vault === 'string' ? vault.trim() : ''
+  const autoTick = await orca.settings.get('autoTickOnItemDone').catch(() => undefined)
   const tick = autoTick !== false
-  if (folder !== state.vaultFolder || tick !== state.autoTickOnItemDone) {
-    state.vaultFolder = folder
+  if (tick !== state.autoTickOnItemDone) {
     state.autoTickOnItemDone = tick
-    if (state.popover === 'lists' && !state.editingVault) {
+    if (state.popover === 'lists') {
       render(['header'])
     }
   }
@@ -794,6 +796,7 @@ function endRename(keep: boolean): void {
 
 function pickList(id: string): void {
   setPrefs({ list: id })
+  state.draft = { ...state.draft, list: id }
   applyListProject()
   state.allLists = false
   state.popover = null
@@ -843,7 +846,11 @@ function deleteList(id: string): void {
   if (id === DEFAULT_LIST || !state.prefs.lists.some((list) => list.id === id)) {
     return render(['header'])
   }
-  setTodos(state.todos.filter((todo) => (todo.list ?? DEFAULT_LIST) !== id))
+  const before = state.todos
+  const reassigned = removeListFallback(before, id)
+  if (reassigned.some((todo, i) => todo !== before[i])) {
+    setTodos(reassigned)
+  }
   setPrefs(removeList(state.prefs, id))
   render()
 }
@@ -979,7 +986,6 @@ function onAct(act: string, target: HTMLElement): void {
       state.confirmList = null
       state.listsMore = false
       state.pickingListProject = null
-      state.editingVault = false
       return render(['header', 'summary'])
     case 'lists-more':
       state.listsMore = !state.listsMore
@@ -990,6 +996,12 @@ function onAct(act: string, target: HTMLElement): void {
       return pickList(value)
     case 'list-all':
       return showAllLists()
+    case 'group-toggle':
+      if (value) {
+        setPrefs({ collapsedLists: toggled(state.prefs.collapsedLists, value) })
+        render(['list'])
+      }
+      return
     case 'list-new':
       return newList()
     case 'list-project-edit':
@@ -1020,13 +1032,6 @@ function onAct(act: string, target: HTMLElement): void {
       state.popover = null
       render(['header'])
       return (document.getElementById('import-file') as HTMLInputElement).click()
-    case 'vault-edit':
-      return startVaultEdit()
-    case 'vault-cancel':
-      state.editingVault = false
-      return render(['header'])
-    case 'vault-save':
-      return void saveVault()
     case 'auto-tick-toggle':
       return void toggleAutoTick()
     case 'search-toggle':
@@ -1320,8 +1325,17 @@ function onAct(act: string, target: HTMLElement): void {
     case 'pick-list':
       if (state.prefs.lists.some((list) => list.id === value)) {
         state.picker = null
-        setPrefs({ list: value })
-        applyListProject()
+        changeForm(scope, { list: value })
+        if (scope === 'add') {
+          const pickedList = state.prefs.lists.find((item) => item.id === value)
+          if (pickedList) {
+            const next = withListProject(state.draft, pickedList, projectChoices(state))
+            if (next !== state.draft) {
+              state.draft = next
+              saveDraftSoon()
+            }
+          }
+        }
         render(formRegion(scope))
         pickerElements(scope, 'list', true)[0]?.focus()
       }
@@ -1539,14 +1553,6 @@ document.addEventListener('keydown', (event) => {
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       closeMenu()
     }
-  }
-  if (target.dataset?.input === 'vault' && (event.key === 'Enter' || event.key === 'Escape')) {
-    event.preventDefault()
-    if (event.key === 'Enter') {
-      return void saveVault()
-    }
-    state.editingVault = false
-    return render(['header'])
   }
   if (target.dataset?.input === 'title' && (event.key === 'Enter' || event.key === 'Escape')) {
     event.preventDefault()
