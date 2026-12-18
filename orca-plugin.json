@@ -3,7 +3,7 @@
   "id": "orca-focus-todo",
   "name": "Focus Todo",
   "version": "0.1.0",
-  "description": "A clean sidebar to-do list for Orca: global personal to-dos with live Orca Bot Item binding and status sync, plus bidirectional Obsidian vault sync.",
+  "description": "A clean sidebar to-do list for Orca: global personal to-dos with live Orca Bot Item binding, local store.json + CLI sync, and top-level categories.",
   "license": "MIT",
   "author": {
     "name": "lejoycoder",
@@ -80,14 +80,6 @@
         "type": "string",
         "default": "",
         "placeholder": "Shirley"
-      },
-      {
-        "key": "vaultFolder",
-        "title": "Obsidian vault folder",
-        "description": "The full path of a folder in your Obsidian vault to keep the lists in, one note per list, so Obsidian Sync carries them to your other machines. Use a dedicated folder: non-list notes are left alone. Empty keeps the lists on this machine only.",
-        "type": "string",
-        "default": "",
-        "placeholder": "D:\\Obsidian\\Vault\\To-dos"
       },
       {
         "key": "archiveAfterDays",

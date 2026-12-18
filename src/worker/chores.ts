@@ -12,16 +12,13 @@ export interface Settings {
   archiveAfterDays: number
   /** Show a desktop notification when a to-do becomes due. */
   dueReminders: boolean
-  /** A folder of Markdown notes to keep the lists in step with; empty keeps them on this machine. */
-  vaultFolder: string
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   autoTickOnItemDone: true,
   fallbackWorkspace: '',
   archiveAfterDays: 14,
-  dueReminders: true,
-  vaultFolder: ''
+  dueReminders: true
 }
 
 export function parseSettings(stored: Record<string, unknown>): Settings {
@@ -31,8 +28,7 @@ export function parseSettings(stored: Record<string, unknown>): Settings {
     fallbackWorkspace: typeof stored.fallbackWorkspace === 'string' ? stored.fallbackWorkspace.trim() : '',
     archiveAfterDays:
       typeof days === 'number' && Number.isFinite(days) && days >= 0 ? Math.floor(days) : DEFAULT_SETTINGS.archiveAfterDays,
-    dueReminders: stored.dueReminders !== false,
-    vaultFolder: typeof stored.vaultFolder === 'string' ? stored.vaultFolder.trim() : ''
+    dueReminders: stored.dueReminders !== false
   }
 }
 

@@ -6,10 +6,11 @@ const TODAY = '2026-03-04'
 const DAY = 86_400_000
 const todo = (id: string, extra: Partial<Todo> = {}): Todo => ({ id, text: `Task ${id}`, done: false, createdAt: 0, ...extra })
 
-test('settings fall back to their defaults', () => {
+test('settings fall back to their defaults and exclude removed vaultFolder', () => {
   assert.deepEqual(parseSettings({}), DEFAULT_SETTINGS)
   assert.equal(DEFAULT_SETTINGS.autoTickOnItemDone, true)
   assert.equal(DEFAULT_SETTINGS.fallbackWorkspace, '')
+  assert.equal('vaultFolder' in DEFAULT_SETTINGS, false)
   assert.deepEqual(
     parseSettings({
       autoTickOnItemDone: false,
@@ -22,8 +23,7 @@ test('settings fall back to their defaults', () => {
       autoTickOnItemDone: false,
       fallbackWorkspace: 'Shirley',
       archiveAfterDays: 3,
-      dueReminders: false,
-      vaultFolder: 'D:\\Vault\\Todo'
+      dueReminders: false
     }
   )
   assert.equal(parseSettings({ archiveAfterDays: -1 }).archiveAfterDays, 14)

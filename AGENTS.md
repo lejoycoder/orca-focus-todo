@@ -13,21 +13,28 @@ This runs strict TypeScript type-checking (via isolated temp typings), `orca plu
 ## Critical gotchas
 
 - **Keep `.orca/` out of the repo root**: Orca refuses to start a plugin worker when `.orca/` exists in the plugin folder. Generate types or screenshots only into temp directories (`$env:LOCALAPPDATA\Temp\...` or `$env:TEMP`), never inside this repository.
-- **No `node_modules` in plugin folders**: Orca plugin folders ship zero `node_modules`. Node APIs called by the worker are typed minimally in `src/worker/node.d.ts`.
+- **No `node_modules` in plugin folders**: Orca plugin folders ship zero `node_modules`. Node APIs called by the worker and CLI are typed minimally in `src/worker/node.d.ts`.
+- **Single local `store.json` & test isolation**:
+  - Default data path is `~/.orca/focus-todo/store.json` (`schemaVersion: 1`, storing `lists`, `todos`, `refs`), overridable via `ORCA_FOCUS_TODO_DIR`.
+  - **Never touch production `~/.orca/focus-todo/` in tests or CLI demos** — always pass an isolated temp dir via `ORCA_FOCUS_TODO_DIR` or `WorkerOptions.storeDir`.
+  - All writes go through `src/worker/store.ts` (`store.lock` via `open('wx')` with 5s stale-lock takeover + atomic sibling temp-file `rename`).
+  - Worker watches the parent directory for `store.json` changes with debounce + canonical `storeSignature` deduplication so self-writes never loop.
 - **Use Orca CLI JSON interfaces only**: Query bots and items through `src/worker/cli.ts` (`--json`):
   - `orca bot list --json` — skip any bot with a `server` field (remote paired machine) so offline peers never stall polling.
   - `orca bot item list --bot <name> --all --limit 100 --json` — isolate errors per bot.
   - `orca bot item show <uid-or-number> --json` — fallback for bound items outside the first 100 and on-demand `chat.id` lookup when jumping to a Bot Item (note: `item show` takes no `--bot` flag).
   - `orca bot chats open <chatId> --bot <name> --focus --json` — direct jump when clicking a `Bot #number` pill on a task card (falls back to opening the Bot's Home folder workspace via `workspace.open`).
-- **Obsidian `%%...%%` token rules**: `src/core/vault.ts` parses hidden metadata inside `%%...%%` (never containing `%%`). In `item:<botName>#<itemNumber>`, percent-encode only whitespace, `%`, and `#` (keeping ASCII/Unicode bot names like `CEO` and `小星` readable) and safely decode on read; keep `canon(todo)` limited to persistent binding identity (`botName`, `itemNumber`, `uid` — never `botId`, `chatId`, or status) so routine status polls and chat-ID backfills do not rewrite vault files.
-- **Minimal scope & clean boundaries**: Keep terminal coding-agent dispatch, `inbox.md` polling, and `~/.agents/skills` / `~/.claude/skills` file writes out of this plugin.
+- **Category model**: Reuse `Todo.list` and `Prefs.lists` as mutually exclusive top-level categories (never delete `DEFAULT_LIST`; deleting other categories safely moves their tasks back to `DEFAULT_LIST`). `project` marks Orca projects; `#tags` are cross-category labels.
+- **Minimal scope & clean boundaries**: Keep Obsidian vault sync, terminal coding-agent dispatch, `inbox.md` polling, and `~/.agents/skills` / `~/.claude/skills` file writes out of this plugin.
 - **GitHub hosting**: This repository is hosted on GitHub (`lejoycoder/orca-focus-todo`). Work on a feature branch and open PRs via `gh pr create`; never push directly to `main`.
 
 ## Module map
 
-- `orca-plugin.json`: Plugin identity (`orca-focus-todo`), panel (`whenHidden: "keep"`), `workspace.changed` event, commands (`focus-todo.toggle`, `focus-todo.quickAdd`, `focus-todo.summary`), split keybindings (`Mod+Alt+Period` toggle, `Mod+Alt+Shift+Period` quick add), persistent status bar toggle, settings (`autoTickOnItemDone`, `fallbackWorkspace`, `vaultFolder`, `archiveAfterDays`, `dueReminders`), minimal capabilities.
-- `src/core/`: Pure domain logic shared by panel and worker (`types.ts`, `todos.ts`, `vault.ts`, `listChange.ts`, `transfer.ts`, `refs.ts`, `markdown*.ts`).
+- `orca-plugin.json`: Plugin identity (`orca-focus-todo`), panel (`whenHidden: "keep"`), `workspace.changed` event, commands (`focus-todo.toggle`, `focus-todo.quickAdd`, `focus-todo.summary`), split keybindings (`Mod+Alt+Period` toggle, `Mod+Alt+Shift+Period` quick add), persistent status bar toggle, settings (`autoTickOnItemDone`, `fallbackWorkspace`, `archiveAfterDays`, `dueReminders`), minimal capabilities.
+- `bin/focus-todo.mjs`: Zero-dependency CLI entry point delegating to `src/cli/run.ts` (`categories`, `list`, `add`, `done`, `move`, `update`).
+- `src/core/`: Pure domain logic shared by panel, worker, and CLI (`types.ts`, `store.ts`, `todos.ts`, `listChange.ts`, `transfer.ts`, `refs.ts`, `markdown*.ts`).
+- `src/worker/store.ts`: `store.json` lockfile (`open('wx')` + stale takeover), atomic temp-file rename, and parent-directory watcher.
 - `src/worker/botItems.ts`: Local bot filtering, CLI JSON parsing (including `botId` / `chatId`), fallback `item show`, and `applyBotItems` status sync rules.
 - `src/worker/workspaces.ts`: Pure workspace matching for `no_workspace` fallback (`fallbackWorkspace` setting → last focused workspace → local Bot Home folder → first local workspace) and Bot Home lookup for `botItems.open`.
-- `src/worker.ts`: Background worker (20s Bot Item polling, persistent status bar, panel visibility tracking & toggle state machine, `botItems.open` direct jump, notifications, Obsidian vault sync, serialized `todos.change` / `prefs.change` queue).
-- `src/ui/`: Pure panel state (`state.ts`), panel visibility rules (`visibility.ts`), HTML views (`view.ts`, with direct `open-item` jump and no `copy-item-ref`), and DOM/IPC wiring (`main.ts`).
+- `src/worker.ts`: Background worker (first-run migration to `store.json`, locked writes, external `store.json` watcher, 20s Bot Item polling, persistent status bar, panel visibility tracking & toggle state machine, `botItems.open` direct jump, notifications, serialized write queue).
+- `src/ui/`: Pure panel state (`state.ts`, including `groupedVisibleTodos`, `collapsedLists`, `removeListFallback`, `moveTodoToCategory`), panel visibility rules (`visibility.ts`), HTML views (`view.ts`, top category pill bar, collapsible `全部` category groups, form category picker, direct `open-item` jump), and DOM/IPC wiring (`main.ts`, including drag-card-to-category-pill).

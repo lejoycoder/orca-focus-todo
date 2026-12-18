@@ -2,6 +2,7 @@
 // form stands for, and how Bot Items are filtered and bound. No DOM and no Orca here, so every
 // rule is unit-tested in Node.
 import { parseProjectColors, type ProjectColors } from '../core/projectColors.ts'
+import { cleanTitle, DEFAULT_TITLE, MAX_TITLE_LENGTH, parseLists } from '../core/store.ts'
 import {
   cleanTags,
   daysBetween,
@@ -14,9 +15,11 @@ import {
   tagsOf,
   withDone
 } from '../core/todos.ts'
-import { DEFAULT_LIST, PRIORITIES, type BotItemBinding, type Priority, type Todo } from '../core/types.ts'
+import { DEFAULT_LIST, PRIORITIES, type BotItemBinding, type Priority, type Todo, type TodoList } from '../core/types.ts'
 import type { OrcaProject, OrcaWorkspace, WorkspaceRef } from '../protocol.ts'
 import type { BotItemInfo, LocalBot } from '../worker/botItems.ts'
+
+export { cleanTitle, DEFAULT_TITLE, MAX_TITLE_LENGTH, type TodoList }
 
 /** `archived` lists what was put away: out of the other three, still searchable here. */
 export type View = 'open' | 'done' | 'all' | 'archived'
@@ -36,24 +39,8 @@ export const SORT_LABELS: Record<Sort, string> = {
 /** The filter's name for tasks without a project. */
 export const NO_PROJECT = ''
 
-/** What the person chose and expects to find again after a restart. */
-export const DEFAULT_TITLE = 'Focus Todo'
 /** The name of the view of every list's to-dos. It is not a list: nothing is stored in it. */
-export const ALL_LISTS_TITLE = 'All lists'
-export const MAX_TITLE_LENGTH = 40
-
-/** A title as stored: trimmed, within the limit, and never empty. */
-export function cleanTitle(typed: string, fallback: string = DEFAULT_TITLE): string {
-  return typed.trim().replace(/\s+/g, ' ').slice(0, MAX_TITLE_LENGTH).trim() || fallback
-}
-
-/** A named list of to-dos. The first one always has the id `DEFAULT_LIST`. */
-export interface TodoList {
-  id: string
-  title: string
-  /** The project new to-dos in the list start with. Absent: guessed from the title. Empty: none. */
-  project?: string
-}
+export const ALL_LISTS_TITLE = '全部'
 
 /** Which due days are listed. `week` is today and the seven days after it, overdue included. */
 export type DueFilter = 'any' | 'overdue' | 'today' | 'week' | 'none'
@@ -82,6 +69,8 @@ export interface Prefs {
   due: DueFilter
   /** Each project's color, given as it first gets to-dos (see core/projectColors.ts). */
   projectColors: ProjectColors
+  /** Category ids collapsed in the `全部` grouped overview. */
+  collapsedLists: string[]
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -93,29 +82,12 @@ export const DEFAULT_PREFS: Prefs = {
   hiddenPriorities: [],
   tags: [],
   due: 'any',
-  projectColors: {}
+  projectColors: {},
+  collapsedLists: []
 }
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-}
-
-function parseLists(raw: Record<string, unknown>): TodoList[] {
-  const lists: TodoList[] = []
-  for (const item of Array.isArray(raw.lists) ? raw.lists : []) {
-    const { id, title, project } = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-    if (typeof id === 'string' && id && !lists.some((list) => list.id === id)) {
-      lists.push({
-        id,
-        title: cleanTitle(typeof title === 'string' ? title : ''),
-        ...(typeof project === 'string' ? { project: project.trim() } : {})
-      })
-    }
-  }
-  if (!lists.some((list) => list.id === DEFAULT_LIST)) {
-    lists.unshift({ id: DEFAULT_LIST, title: cleanTitle(typeof raw.title === 'string' ? raw.title : '') })
-  }
-  return lists
 }
 
 /** What storage holds, as preferences: anything malformed falls back to its default. */
@@ -133,7 +105,8 @@ export function parsePrefs(stored: unknown): Prefs {
     ),
     tags: strings(raw.tags),
     due: DUE_FILTERS.includes(raw.due as DueFilter) ? (raw.due as DueFilter) : DEFAULT_PREFS.due,
-    projectColors: parseProjectColors(raw.projectColors)
+    projectColors: parseProjectColors(raw.projectColors),
+    collapsedLists: strings(raw.collapsedLists)
   }
 }
 
@@ -188,7 +161,43 @@ export function removeList(prefs: Prefs, id: string): Prefs {
     return prefs
   }
   const lists = prefs.lists.filter((list) => list.id !== id)
-  return { ...prefs, lists, list: prefs.list === id ? lists[0].id : prefs.list }
+  return {
+    ...prefs,
+    lists,
+    list: prefs.list === id ? lists[0].id : prefs.list,
+    collapsedLists: prefs.collapsedLists.filter((item) => item !== id)
+  }
+}
+
+/** Safely reassigns all tasks of a deleted category back to the default category. */
+export function removeListFallback(todos: readonly Todo[], id: string): Todo[] {
+  if (id === DEFAULT_LIST) {
+    return [...todos]
+  }
+  return todos.map((todo) => {
+    if (todo.list !== id) {
+      return todo
+    }
+    const { list: _list, ...rest } = todo
+    return rest
+  })
+}
+
+/** Moves a task to a target category if it exists and differs from the task's current category. */
+export function moveTodoToCategory(
+  todos: readonly Todo[],
+  lists: readonly TodoList[],
+  id: string,
+  targetListId: string
+): readonly Todo[] {
+  if (!lists.some((list) => list.id === targetListId)) {
+    return todos
+  }
+  const target = todos.find((todo) => todo.id === id)
+  if (!target || listOf(target) === targetListId) {
+    return todos
+  }
+  return setList(todos, id, targetListId)
 }
 
 /** The fields of a task while it is being written or edited. */
@@ -208,6 +217,8 @@ export interface TaskForm {
   tags: string
   /** `YYYY-MM-DD`, or empty for no due day. */
   due: string
+  /** Optional category id chosen inside the New / Edit form. */
+  list?: string
   /** Optional bound Orca Bot Item. */
   botItem?: BotItemBinding
   preview: boolean
@@ -249,6 +260,7 @@ export function parseDraft(stored: unknown): TaskForm {
       : 'none',
     tags: typeof raw.tags === 'string' ? raw.tags : '',
     due: typeof raw.due === 'string' && DAY.test(raw.due) ? raw.due : '',
+    ...(typeof raw.list === 'string' && raw.list ? { list: raw.list } : {}),
     ...(botItem ? { botItem } : {}),
     preview: false
   }
@@ -263,6 +275,7 @@ export function formOf(todo: Todo): TaskForm {
     priority: priorityOf(todo),
     tags: (todo.tags ?? []).join(', '),
     due: todo.due ?? '',
+    list: listOf(todo),
     ...(todo.botItem ? { botItem: todo.botItem } : {})
   }
 }
@@ -321,10 +334,6 @@ export interface UiState {
   allLists: boolean
   /** Whether the list's title is being renamed in place. */
   renaming: boolean
-  /** The Obsidian vault folder setting; empty when the lists stay on this machine. */
-  vaultFolder: string
-  /** Whether the list menu shows the box to set the vault folder. */
-  editingVault: boolean
   /** Setting: auto-tick a to-do when its bound Bot Item becomes Done. */
   autoTickOnItemDone: boolean
   /** Local Orca bots and cached Bot Items for binding. */
@@ -364,8 +373,6 @@ export function initialState(): UiState {
     search: '',
     allLists: false,
     renaming: false,
-    vaultFolder: '',
-    editingVault: false,
     autoTickOnItemDone: true,
     bots: [],
     botItems: [],
@@ -467,9 +474,10 @@ export function addTodo(
   if (!fields.text) {
     return [...todos]
   }
+  const targetList = form.list ?? list
   return [
     ...todos,
-    { id, done: false, createdAt: now, ...fields, ...(list !== DEFAULT_LIST ? { list } : {}) }
+    { id, done: false, createdAt: now, ...fields, ...(targetList !== DEFAULT_LIST ? { list: targetList } : {}) }
   ]
 }
 
@@ -484,7 +492,11 @@ export function updateTodo(todos: readonly Todo[], id: string, form: TaskForm): 
       return todo
     }
     const { text: _text, project: _project, priority: _priority, tags: _tags, due: _due, botItem: _botItem, ...kept } = todo
-    return { ...kept, ...fields }
+    if (form.list === undefined) {
+      return { ...kept, ...fields }
+    }
+    const { list: _list, ...withoutList } = kept
+    return { ...withoutList, ...fields, ...(form.list !== DEFAULT_LIST ? { list: form.list } : {}) }
   })
 }
 
@@ -693,6 +705,39 @@ export function visibleTodos(state: Shown & Pick<UiState, 'search'>, today: stri
     ...sorted(kept.filter((todo) => !todo.done && !needsYou(todo)), prefs.sort),
     ...sorted(kept.filter((todo) => todo.done), prefs.sort)
   ]
+}
+
+export interface CategoryGroup {
+  list: TodoList
+  todos: Todo[]
+  collapsed: boolean
+}
+
+/** Groups visible tasks by category for the `全部` overview while keeping `Needs you` pinned above all groups. */
+export function groupedVisibleTodos(
+  state: Shown & Pick<UiState, 'search'>,
+  today: string
+): { pinned: Todo[]; groups: CategoryGroup[] } {
+  const shown = visibleTodos(state, today)
+  const pinned = shown.filter(needsYou)
+  const rest = shown.filter((todo) => !needsYou(todo))
+  const known = new Set(state.prefs.lists.map((list) => list.id))
+  const byList = new Map<string, Todo[]>()
+  for (const todo of rest) {
+    const id = known.has(listOf(todo)) ? listOf(todo) : DEFAULT_LIST
+    const bucket = byList.get(id) ?? []
+    bucket.push(todo)
+    byList.set(id, bucket)
+  }
+  const collapsed = new Set(state.prefs.collapsedLists)
+  const groups: CategoryGroup[] = []
+  for (const list of state.prefs.lists) {
+    const bucket = byList.get(list.id)
+    if (bucket && bucket.length > 0) {
+      groups.push({ list, todos: bucket, collapsed: collapsed.has(list.id) })
+    }
+  }
+  return { pinned, groups }
 }
 
 export function moveTodo(

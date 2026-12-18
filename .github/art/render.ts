@@ -113,7 +113,7 @@ function renderCover(pages: Record<string, string>): void {
   </style></head><body>
     <div class="copy"><img src="${icon}" alt=""><h1>Simple Todo</h1>
       <p>To-dos beside your work, handed to agents that report back.</p>
-      <div class="chips"><span>Send to agent</span><span>Reports back</span><span>Needs you</span><span>All lists</span><span>Obsidian vault</span><span>Colors</span></div></div>
+      <div class="chips"><span>Send to agent</span><span>Reports back</span><span>Needs you</span><span>All lists</span><span>Local store &amp; CLI</span><span>Colors</span></div></div>
     ${framed(pages.send, 560, 760, 150, '1 · Send a to-do to an agent')}
     ${framed(pages.reports, 700, 1170, 200, '2 · It reports back, and the to-do is ticked')}
   </body></html>`

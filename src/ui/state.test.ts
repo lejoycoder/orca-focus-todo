@@ -15,11 +15,13 @@ import {
   filterBotItems,
   filterProjects,
   formOf,
+  groupedVisibleTodos,
   guessListProject,
   initialState,
   isFiltered,
   listProject,
   moveTodo,
+  moveTodoToCategory,
   NO_PROJECT,
   nudgeTodo,
   parseDraft,
@@ -28,6 +30,7 @@ import {
   progressOf,
   projectChoices,
   removeList,
+  removeListFallback,
   removeTodos,
   renameList,
   setArchived,
@@ -266,5 +269,61 @@ test('lists the tab, filters, sorts, moves, nudges and All lists', () => {
   const prefs = { ...DEFAULT_PREFS, lists: [...DEFAULT_PREFS.lists, { id: 'work', title: 'Work' }], list: 'work' }
   const all = stateOf({ todos: [...seed, { id: 'w', text: 'Work thing', done: false, createdAt: 9, list: 'work' }], prefs, allLists: true })
   assert.deepEqual(ids(visibleTodos(all, TODAY)), ['c', 'a', 'd', 'w'])
-  assert.equal(shownTitle(all), 'All lists')
+  assert.equal(shownTitle(all), '全部')
+})
+
+test('top-level categories: collapsedLists persistence, safe deletion fallback, form category editing, drag move, and grouped All view', () => {
+  const parsed = parsePrefs({
+    lists: [{ id: 'default', title: '默认' }, { id: 'work', title: '工作' }, { id: 'life', title: '生活' }],
+    list: 'work',
+    collapsedLists: ['work', 123]
+  })
+  assert.deepEqual(parsed.collapsedLists, ['work'])
+
+  // Deleting a category moves its todos safely back to default and cleans collapsedLists; default cannot be removed.
+  const todos: Todo[] = [
+    { id: 't1', text: 'Work task', done: false, createdAt: 1, list: 'work' },
+    { id: 't2', text: 'Life task', done: false, createdAt: 2, list: 'life' },
+    {
+      id: 't3',
+      text: 'Needs me in work',
+      done: false,
+      createdAt: 3,
+      list: 'work',
+      botItem: { botName: 'CEO', itemNumber: 280, status: 'needs_you', title: 'Approve' }
+    }
+  ]
+  assert.equal(removeList(parsed, 'default'), parsed)
+  const afterRemovePrefs = removeList(parsed, 'work')
+  assert.deepEqual(afterRemovePrefs.lists.map((l) => l.id), ['default', 'life'])
+  assert.equal(afterRemovePrefs.list, 'default')
+  assert.deepEqual(afterRemovePrefs.collapsedLists, [])
+  const afterFallback = removeListFallback(todos, 'work')
+  assert.equal(afterFallback.length, 3)
+  assert.equal(afterFallback[0].list, undefined)
+  assert.equal(afterFallback[1].list, 'life')
+  assert.equal(afterFallback[2].list, undefined)
+
+  // Grouped All view keeps Needs you pinned at the top even when its category is collapsed.
+  const grouped = groupedVisibleTodos(stateOf({ todos, prefs: parsed, allLists: true }), TODAY)
+  assert.deepEqual(ids(grouped.pinned), ['t3'])
+  assert.deepEqual(
+    grouped.groups.map((g) => ({ id: g.list.id, ids: ids(g.todos), collapsed: g.collapsed })),
+    [
+      { id: 'work', ids: ['t1'], collapsed: true },
+      { id: 'life', ids: ['t2'], collapsed: false }
+    ]
+  )
+
+  // Form category support for add and edit.
+  const added = addTodo([], { ...EMPTY_FORM, text: 'Cat task', list: 'life' }, 'n1', 10, 'default')
+  assert.equal(added[0].list, 'life')
+  const edited = updateTodo(added, 'n1', { ...formOf(added[0]), list: 'default' })
+  assert.equal(edited[0].list, undefined)
+
+  // Dragging a card onto a category pill moves it cleanly and ignores invalid/same category.
+  const moved = moveTodoToCategory(todos, parsed.lists, 't1', 'life')
+  assert.equal(moved[0].list, 'life')
+  assert.equal(moveTodoToCategory(todos, parsed.lists, 't1', 'work'), todos)
+  assert.equal(moveTodoToCategory(todos, parsed.lists, 't1', 'missing'), todos)
 })

@@ -53,13 +53,11 @@ declare module 'orca' {
     'botItems.refresh': { output: Outcome<BotItemsCatalog> }
     /** Opens a bound Bot Item's chat tab (or falls back to the Bot's Home workspace). */
     'botItems.open': { input: OpenBotItemInput; output: Outcome<{ target: 'chat' | 'workspace' }> }
-    /** Whether a folder is there, before it is saved as the vault folder. */
-    'vault.check': { input: { folder: string }; output: { exists: boolean } }
     /** Applies what the panel changed in the list to the list as it stands, in turn with the
      *  worker's own changes, so neither wipes out the other (see core/listChange.ts). */
     'todos.change': { input: ListChange; output: Outcome }
     /** Applies the preferences the panel changed to those stored, in the same queue, so the
-     *  worker's own change of the lists (from a vault) and the panel's never undo each other. */
+     *  worker's own sync of categories from store.json and the panel's never undo each other. */
     'prefs.change': { input: { patch: Partial<Prefs> }; output: Outcome }
     /** Whether the quick-add shortcut was pressed while no panel was open to hear it. Asking clears it. */
     'compose.take': { output: { pending: boolean } }

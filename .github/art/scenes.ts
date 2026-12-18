@@ -69,7 +69,7 @@ const work: Todo[] = [
     createdAt: minutes(180),
     project: 'api',
     priority: 'medium',
-    agent: link('Claude Code', { state: 'done', report: { kind: 'stuck', text: 'Needs the new key from the team vault', at: minutes(4) } })
+    agent: link('Claude Code', { state: 'done', report: { kind: 'stuck', text: 'Needs the new key from the team secret store', at: minutes(4) } })
   },
   {
     id: 'limits',
@@ -225,10 +225,10 @@ export const SCENES: Scene[] = [
   {
     id: 'lists-menu',
     caption: 'Every list in one menu',
-    alt: 'The list menu: All lists, each list with its rename, default project and delete, export and import, the Obsidian vault folder, and whether agents can add to-dos.',
+    alt: 'The list menu: All lists, each list with its rename, default project and delete, export and import, and auto-tick on Bot Item completion.',
     height: 570,
     pointAt: 'home',
-    state: base({ todos: inLists, prefs: listed, popover: 'lists', vaultFolder: '~/Obsidian/To-dos' } as Partial<UiState>)
+    state: base({ todos: inLists, prefs: listed, popover: 'lists' })
   },
   {
     id: 'all-lists',

@@ -24,9 +24,9 @@ export interface BotItemBinding {
   itemNumber: number
   /** Stable Orca item UID, when known. */
   uid?: string
-  /** Stable Orca bot ID, when known (local only, never written to Obsidian vault notes). */
+  /** Stable Orca bot ID, when known. */
   botId?: string
-  /** Associated Orca chat ID for direct jump, when known (local only, never written to Obsidian vault notes). */
+  /** Associated Orca chat ID for direct jump, when known. */
   chatId?: string
   /** Latest synced item status. */
   status?: BotItemStatus
@@ -68,6 +68,14 @@ export interface Todo {
   botItem?: BotItemBinding
   /** The card's tint, picked by the person; absent is the panel's own card color. */
   color?: Hue
+}
+
+/** A named top-level category (list) of to-dos. The first one always has id `DEFAULT_LIST`. */
+export interface TodoList {
+  id: string
+  title: string
+  /** The project new to-dos in this category start with. Absent: guessed from title. Empty: none. */
+  project?: string
 }
 
 /** The id of the list every installation starts with. */
