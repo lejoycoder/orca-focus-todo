@@ -3,7 +3,8 @@
 import { cleanTags, listOf, parseTodos, priorityOf } from './todos.ts'
 import { DEFAULT_LIST, PRIORITIES, type Priority, type Todo } from './types.ts'
 
-export const EXPORT_FORMAT = 'simple-todo'
+export const EXPORT_FORMAT = 'focus-todo'
+const ACCEPTED_FORMATS = new Set(['focus-todo', 'simple-todo'])
 export const EXPORT_VERSION = 1
 
 export interface ListName {
@@ -188,7 +189,7 @@ export function importFile(
   } catch {
     backup = null
   }
-  if (backup && backup.format === EXPORT_FORMAT) {
+  if (backup && typeof backup.format === 'string' && ACCEPTED_FORMATS.has(backup.format)) {
     const have = new Set(existing.map((todo) => todo.id))
     const lists: ListName[] = []
     for (const item of Array.isArray(backup.lists) ? backup.lists : []) {
@@ -215,18 +216,4 @@ export function importFile(
 function withList(todo: Todo, list: string): Todo {
   const { list: _list, ...rest } = todo
   return list === DEFAULT_LIST ? rest : { ...rest, list }
-}
-
-/** What agents are told: how to add a to-do by appending a line to the inbox file. */
-export function inboxInstructions(path: string): string {
-  return [
-    `To add a to-do to my Simple Todo list in Orca, append one line per to-do to the file ${path}`,
-    '(create it if it does not exist). Each line is a Markdown list item:',
-    '',
-    '- [ ] Text of the to-do !high @project-name #tag due:2026-01-31',
-    '',
-    'The markers are optional: !urgent, !high, !medium or !low for priority, @name for the project,',
-    '#name for tags, and due:YYYY-MM-DD (or due:today, due:tomorrow) for the due day.',
-    'The file is read and emptied within a few seconds. Do not edit lines that are already there.'
-  ].join('\n')
 }

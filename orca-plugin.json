@@ -1,59 +1,17 @@
 {
   "manifestVersion": 2,
-  "id": "simple-todo",
-  "name": "Simple Todo",
-  "version": "0.3.2",
-  "description": "A to-do list in the sidebar: Markdown to-dos with priorities, due days, tags, colors and lists, tagged with your Orca projects. Send one to an agent and it reports back when it is done. The lists can live in an Obsidian vault.",
+  "id": "orca-focus-todo",
+  "name": "Focus Todo",
+  "version": "0.1.0",
+  "description": "A clean sidebar to-do list for Orca: global personal to-dos with live Orca Bot Item binding and status sync, plus bidirectional Obsidian vault sync.",
   "license": "MIT",
   "author": {
-    "name": "Celal Savur",
-    "url": "https://github.com/csavur"
+    "name": "lejoycoder",
+    "url": "https://github.com/lejoycoder"
   },
-  "repository": "https://github.com/csavur/simple-todo",
-  "homepage": "https://github.com/csavur/simple-todo",
+  "repository": "https://github.com/lejoycoder/orca-focus-todo",
+  "homepage": "https://github.com/lejoycoder/orca-focus-todo",
   "icon": "assets/icon.png",
-  "cover": {
-    "path": "assets/cover.png",
-    "alt": "Simple Todo: a to-do sent to an agent from its card, and agents reporting back, their to-dos ticked with what they did."
-  },
-  "screenshots": [
-    {
-      "path": "assets/screenshots/showcase-agents-dark.png",
-      "alt": "A to-do sent to an agent from its card, then agents reporting back: to-dos ticked with what the agent did, one stuck on what it needs.",
-      "caption": "Send a to-do to an agent; it reports back",
-      "theme": "dark"
-    },
-    {
-      "path": "assets/screenshots/showcase-agents-light.png",
-      "alt": "A to-do sent to an agent from its card, then agents reporting back: to-dos ticked with what the agent did, one stuck on what it needs.",
-      "caption": "Send a to-do to an agent; it reports back",
-      "theme": "light"
-    },
-    {
-      "path": "assets/screenshots/showcase-panel-dark.png",
-      "alt": "The panel with to-dos that need you first and a progress bar, the new to-do form with colored projects, and card colors.",
-      "caption": "Needs you, progress, projects and card colors",
-      "theme": "dark"
-    },
-    {
-      "path": "assets/screenshots/showcase-panel-light.png",
-      "alt": "The panel with to-dos that need you first and a progress bar, the new to-do form with colored projects, and card colors.",
-      "caption": "Needs you, progress, projects and card colors",
-      "theme": "light"
-    },
-    {
-      "path": "assets/screenshots/showcase-lists-dark.png",
-      "alt": "The list menu with All lists and each list's own actions, beside All lists: every to-do, each led by the list it is in.",
-      "caption": "Every list in one menu, and all of them together",
-      "theme": "dark"
-    },
-    {
-      "path": "assets/screenshots/showcase-lists-light.png",
-      "alt": "The list menu with All lists and each list's own actions, beside All lists: every to-do, each led by the list it is in.",
-      "caption": "Every list in one menu, and all of them together",
-      "theme": "light"
-    }
-  ],
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -63,31 +21,26 @@
   "contributes": {
     "panels": [
       {
-        "id": "simple-todo",
-        "title": "Simple Todo",
+        "id": "focus-todo",
+        "title": "Focus Todo",
         "icon": "check",
         "entry": "panel/index.html"
       }
     ],
     "commands": [
       {
-        "id": "simple-todo.summary",
-        "title": "Simple Todo: Show Open Tasks"
+        "id": "focus-todo.summary",
+        "title": "Focus Todo: Show Open Tasks"
       },
       {
-        "id": "simple-todo.quickAdd",
-        "title": "Simple Todo: New To-do"
+        "id": "focus-todo.quickAdd",
+        "title": "Focus Todo: New To-do"
       }
     ],
     "keybindings": [
       {
-        "command": "simple-todo.quickAdd",
-        "key": "Mod+Alt+Slash"
-      }
-    ],
-    "events": [
-      {
-        "on": "agent.status.changed"
+        "command": "focus-todo.quickAdd",
+        "key": "Mod+Alt+Period"
       }
     ],
     "statusBarItems": [
@@ -95,40 +48,24 @@
         "id": "open",
         "icon": "check",
         "tooltip": "Open to-dos",
-        "command": "simple-todo.summary"
+        "command": "focus-todo.summary"
       }
     ],
     "settings": [
       {
-        "key": "vaultFolder",
-        "title": "Obsidian vault folder",
-        "description": "The full path of a folder in your Obsidian vault to keep the lists in, one note per list, so Obsidian Sync carries them to your other machines. Give each machine the same folder in its vault. Use a folder of its own: notes in it that are not lists are left alone. Empty keeps the lists on this machine only.",
-        "type": "string",
-        "default": "",
-        "placeholder": "D:\\Obsidian\\Vault\\To-dos"
-      },
-      {
-        "key": "promptPrefix",
-        "title": "Text before a to-do sent to an agent",
-        "description": "Put before the to-do's text when you send it to an agent, for example: Work on this and report back when done.",
-        "type": "string",
-        "default": "",
-        "multiline": true,
-        "placeholder": "Work on this and report back when done:"
-      },
-      {
-        "key": "completeOnReport",
-        "title": "Tick a to-do when its agent reports it done",
-        "description": "A to-do sent to an agent on this machine asks the agent to report when it is done or stuck. With this on, a done report ticks the to-do; off, the card shows the report and you tick it. An agent that stops without reporting is shown for review either way.",
+        "key": "autoTickOnItemDone",
+        "title": "Tick a to-do when its bound Bot Item is done",
+        "description": "When enabled, a to-do bound to an Orca Bot Item is automatically ticked as soon as that item transitions to Done. When disabled, only the item status badge updates.",
         "type": "boolean",
         "default": true
       },
       {
-        "key": "agentSkill",
-        "title": "Let agents add to-dos",
-        "description": "Off by default. While on, keeps a simple-todo skill in ~/.agents/skills, linked into ~/.claude/skills, that tells coding agents how to add a to-do. Turning it off removes the skill. A skill of that name you installed or changed yourself is left alone, and one you delete is not put back until you turn this off and on again.",
-        "type": "boolean",
-        "default": false
+        "key": "vaultFolder",
+        "title": "Obsidian vault folder",
+        "description": "The full path of a folder in your Obsidian vault to keep the lists in, one note per list, so Obsidian Sync carries them to your other machines. Use a dedicated folder: non-list notes are left alone. Empty keeps the lists on this machine only.",
+        "type": "string",
+        "default": "",
+        "placeholder": "D:\\Obsidian\\Vault\\To-dos"
       },
       {
         "key": "archiveAfterDays",
@@ -157,15 +94,6 @@
     },
     {
       "kind": "workspace:write"
-    },
-    {
-      "kind": "agent:read"
-    },
-    {
-      "kind": "agent:launch"
-    },
-    {
-      "kind": "terminal:send"
     },
     {
       "kind": "notifications:show"

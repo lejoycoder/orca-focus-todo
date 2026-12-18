@@ -1,24 +1,24 @@
 // The panel's one script with side effects: it holds the state, draws the regions of
 // panel/index.html from src/ui/view.ts, turns clicks and typing into state changes, and talks to
-// Orca (storage, the plugin's worker). The rules live in src/ui/state.ts.
+// Orca (storage, settings, and the plugin's worker). The pure rules live in src/ui/state.ts.
+import { applyChange, diffTodos, isEmptyChange, type ListChange } from '../core/listChange.ts'
 import { completeTaskBox, continueList } from '../core/markdown.ts'
 import { toggleTaskBox } from '../core/markdownHtml.ts'
-import { applySlash, matchSlash, slashQuery } from '../core/slash.ts'
-import { SKILL_REMOVED_KEY } from '../core/skill.ts'
-import { applyChange, diffTodos, isEmptyChange, type ListChange } from '../core/listChange.ts'
 import { isHue } from '../core/palette.ts'
 import { isProjectColor, withProjectColors } from '../core/projectColors.ts'
 import { parseRefState, REFS_KEY, withRefs, type RefState } from '../core/refs.ts'
+import { applySlash, matchSlash, slashQuery } from '../core/slash.ts'
 import { dayOf, parseTodos } from '../core/todos.ts'
-import { exportJson, exportMarkdown, importFile, inboxInstructions } from '../core/transfer.ts'
-import { DEFAULT_LIST, PRIORITIES, TODOS_KEY, type Priority, type Todo } from '../core/types.ts'
+import { exportJson, exportMarkdown, importFile } from '../core/transfer.ts'
+import { DEFAULT_LIST, PREFS_KEY, PRIORITIES, TODOS_KEY, type Priority, type Todo } from '../core/types.ts'
 import type { Outcome } from '../protocol.ts'
 import {
   addList,
   addTodo,
-  agentKey,
-  canSend,
+  bindingFromItem,
+  bindTodoItem,
   currentList,
+  EMPTY_BIND,
   EMPTY_FORM,
   filterProjects,
   findWorkspace,
@@ -26,7 +26,6 @@ import {
   initialState,
   listTodos,
   moveTodo,
-  NEW_AGENT,
   NO_PROJECT,
   nudgeTodo,
   parseDraft,
@@ -40,11 +39,10 @@ import {
   setDone,
   setList,
   setListProject,
-  startSend,
   toggled,
+  unbindTodoItem,
   updateTodo,
   visibleTodos,
-  withAgents,
   withListProject,
   workspaceRef,
   type DueFilter,
@@ -54,28 +52,23 @@ import {
   type UiState,
   type View
 } from './state.ts'
-import { composer, header, list, LIST_PROJECT_AUTO, NO_PROJECT_CHOICE, PROJECT_PREFIX, slashMenu, summary, toast } from './view.ts'
+import {
+  composer,
+  header,
+  list,
+  LIST_PROJECT_AUTO,
+  NO_PROJECT_CHOICE,
+  PROJECT_PREFIX,
+  slashMenu,
+  summary,
+  toast
+} from './view.ts'
 
-const PREFS_KEY = 'prefs'
 const DRAFT_KEY = 'draft'
 const DRAFT_SAVE_MS = 400
-const TOAST_MS = 4000
-/** A message that offers Undo stays longer: long enough to notice a mistake. */
+const TOAST_MS = 3500
 const UNDO_MS = 9000
 const AGE_REFRESH_MS = 60_000
-
-/** Agents Orca can launch, by the id `agent.launch` takes. */
-const AGENT_KINDS = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' },
-  { value: 'gemini', label: 'Gemini' },
-  { value: 'opencode', label: 'OpenCode' },
-  { value: 'cursor', label: 'Cursor' },
-  { value: 'copilot', label: 'Copilot' },
-  { value: 'amp', label: 'Amp' },
-  { value: 'aider', label: 'Aider' },
-  { value: 'goose', label: 'Goose' }
-] as const
 
 type Region = 'header' | 'composer' | 'summary' | 'list' | 'toast'
 const ALL_REGIONS: readonly Region[] = ['header', 'composer', 'summary', 'list', 'toast']
@@ -91,19 +84,16 @@ function grow(textarea: HTMLTextAreaElement): void {
   textarea.style.height = `${textarea.scrollHeight + 2}px`
 }
 
-/**
- * Redraws regions from the state. Whatever is being typed into survives: the field that had
- * focus gets it back with its caret, since a region is replaced whole.
- */
 function render(regions: readonly Region[] = ALL_REGIONS): void {
   const focused = document.activeElement as HTMLElement | null
-  const focusKey = focused?.dataset?.input ? `${focused.dataset.input}|${focused.dataset.scope ?? ''}` : null
+  const focusKey = focused?.dataset?.input
+    ? `${focused.dataset.input}|${focused.dataset.scope ?? ''}|${focused.dataset.id ?? ''}`
+    : null
   const caret =
     focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement
       ? [focused.selectionStart, focused.selectionEnd]
       : null
 
-  // The "/" menu belongs to a text box that a redraw may replace.
   closeMenu()
   const now = Date.now()
   for (const name of regions) {
@@ -115,15 +105,15 @@ function render(regions: readonly Region[] = ALL_REGIONS): void {
           : name === 'summary'
             ? summary(state, now)
             : name === 'list'
-              ? list(state, now, AGENT_KINDS)
+              ? list(state, now)
               : toast(state)
   }
   document.querySelectorAll<HTMLTextAreaElement>('textarea.textarea').forEach(grow)
 
   if (focusKey && !document.activeElement?.matches('[data-input]')) {
-    const [input, scope] = focusKey.split('|')
+    const [input, scope, id] = focusKey.split('|')
     const again = [...document.querySelectorAll<HTMLElement>(`[data-input="${input}"]`)].find(
-      (element) => (element.dataset.scope ?? '') === scope
+      (element) => (element.dataset.scope ?? '') === scope && (element.dataset.id ?? '') === id
     )
     again?.focus()
     if (caret && (again instanceof HTMLTextAreaElement || again instanceof HTMLInputElement)) {
@@ -148,13 +138,10 @@ function focusField(input: string, scope: string): void {
 
 // --- the "/" menu --------------------------------------------------------------------------
 
-// The menu under the text box being typed in: the commands after a "/".
-// It lives outside the state: it follows each keystroke, and typing never redraws a form.
 let caretMenu: {
   field: HTMLTextAreaElement
   element: HTMLElement
   active: number
-  /** How many entries can be picked. */
   count: number
   draw: (active: number) => string
   pick: (index: number) => void
@@ -191,7 +178,6 @@ function showMenu(
   drawMenu()
 }
 
-/** Puts text the menu wrote into the text box, with the caret or selection where it belongs. */
 function writeText(field: HTMLTextAreaElement, text: string, start: number, end: number): void {
   closeMenu()
   field.value = text
@@ -200,7 +186,6 @@ function writeText(field: HTMLTextAreaElement, text: string, start: number, end:
   syncText(field)
 }
 
-/** Opens, narrows or closes the menu to match what is typed at the caret. */
 function updateMenu(field: HTMLTextAreaElement): void {
   const caret = field.selectionStart
   if (field.selectionEnd !== caret) {
@@ -209,7 +194,6 @@ function updateMenu(field: HTMLTextAreaElement): void {
   const slash = slashQuery(field.value, caret)
   if (slash) {
     const commands = matchSlash(slash.query)
-    // Typing on past anything that matches means it was not a command after all.
     if (commands.length === 0 && slash.query.length > 2) {
       return closeMenu()
     }
@@ -226,7 +210,6 @@ function updateMenu(field: HTMLTextAreaElement): void {
   closeMenu()
 }
 
-/** Takes a text box's value into its form after the script changed it. */
 function syncText(field: HTMLTextAreaElement): void {
   changeForm(field.dataset.scope ?? '', { text: field.value })
   grow(field)
@@ -236,7 +219,6 @@ function syncText(field: HTMLTextAreaElement): void {
   }
 }
 
-// A press, not a click: the text box must keep its focus and caret.
 document.addEventListener('mousedown', (event) => {
   const item = (event.target as HTMLElement).closest<HTMLElement>('[data-slash]')
   if (item && caretMenu) {
@@ -258,12 +240,10 @@ function report(error: unknown): string {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
-/** Shows a message. With `undo` (the list as it was), it offers to take the change back. */
 function showToast(tone: 'success' | 'danger' | 'neutral', text: string, undo?: Todo[]): void {
   clearTimeout(toastTimer)
   state.toast = { tone, text, ...(undo ? { undo } : {}) }
   render(['toast'])
-  // A failure stays until dismissed; anything else needs no answer.
   if (tone !== 'danger') {
     toastTimer = setTimeout(
       () => {
@@ -279,7 +259,6 @@ function today(): string {
   return dayOf(Date.now())
 }
 
-/** The to-dos listed right now, in order. */
 function shownTodos(): Todo[] {
   return visibleTodos(state, today())
 }
@@ -290,15 +269,8 @@ function save(key: string, value: unknown): void {
   })
 }
 
-/** Where the address series stand, as last read from storage or given here. */
 let refState: RefState = { prefixes: {}, next: {} }
 
-/**
- * Shows the list as changed at once, with an address on each new to-do, and has the change
- * stored: only what changed, applied by the worker to the list as it stands, so a report or an
- * inbox to-do the worker stored meanwhile is kept (see core/listChange.ts). The address series
- * are stored first, so a number is skipped rather than given twice should the list fail to store.
- */
 function setTodos(todos: Todo[]): void {
   const given = withRefs(todos, refState)
   if (given.changed) {
@@ -314,8 +286,6 @@ function setTodos(todos: Todo[]): void {
   }
 }
 
-/** Changes sent to be stored and not yet answered. While there are any, the stored list lags
- *  behind the one shown, so it is read again only once they are all in. */
 let pendingChanges = 0
 let storedMeanwhile = false
 
@@ -327,8 +297,6 @@ async function storeChange(change: ListChange): Promise<void> {
       throw new Error(outcome.error)
     }
   } catch {
-    // No worker took it (one that failed to start, or an Orca without it): applied here, to the
-    // list as storage holds it now.
     try {
       await orca.storage.set(TODOS_KEY, applyChange(parseTodos(await orca.storage.get(TODOS_KEY)), change) as never)
     } catch (error) {
@@ -343,7 +311,6 @@ async function storeChange(change: ListChange): Promise<void> {
   }
 }
 
-/** Takes the stored list as the one shown, when it differs: another panel or the worker changed it. */
 async function readTodos(): Promise<void> {
   const next = parseTodos(await orca.storage.get(TODOS_KEY))
   if (pendingChanges > 0) {
@@ -357,7 +324,6 @@ async function readTodos(): Promise<void> {
   }
 }
 
-/** Gives a color to each project that just got its first to-do, here or from the worker. */
 function colorProjects(): void {
   const colors = withProjectColors(state.prefs.projectColors, state.todos)
   if (colors !== state.prefs.projectColors) {
@@ -365,17 +331,11 @@ function colorProjects(): void {
   }
 }
 
-/**
- * Shows the preferences as changed at once, and has only the fields changed stored, by the worker,
- * over what is stored: the worker changes the lists too, to match a vault, and neither must undo
- * the other.
- */
 function setPrefs(patch: Partial<Prefs>): void {
   state.prefs = { ...state.prefs, ...patch }
   void storePrefs(patch)
 }
 
-/** Preference changes sent and not yet stored; the stored lists are read again once they are in. */
 let pendingPrefs = 0
 let prefsMeanwhile = false
 
@@ -387,7 +347,6 @@ async function storePrefs(patch: Partial<Prefs>): Promise<void> {
       throw new Error(outcome.error)
     }
   } catch {
-    // No worker took it: applied here, over what is stored now.
     try {
       const stored = await orca.storage.get(PREFS_KEY)
       const before = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
@@ -404,8 +363,6 @@ async function storePrefs(patch: Partial<Prefs>): Promise<void> {
   }
 }
 
-/** Takes the stored lists as shown: the worker adds, renames and removes them to match a vault.
- *  The rest of the preferences are this panel's own. */
 async function readLists(): Promise<void> {
   const { lists } = parsePrefs(await orca.storage.get(PREFS_KEY))
   if (pendingPrefs > 0) {
@@ -425,7 +382,6 @@ function saveDraftSoon(): void {
   draftTimer = setTimeout(() => save(DRAFT_KEY, state.draft), DRAFT_SAVE_MS)
 }
 
-/** Asks the worker, turning a rejection (no worker, a timeout) into the same shape as a failure. */
 async function ask<T extends object>(request: Promise<Outcome<T>>): Promise<Outcome<T>> {
   try {
     return await request
@@ -436,11 +392,40 @@ async function ask<T extends object>(request: Promise<Outcome<T>>): Promise<Outc
 
 async function loadProjects(): Promise<void> {
   const outcome = await ask(orca.plugin.request('projects.list'))
-  // A failure keeps the last known projects: tags still work without them.
   if (outcome.ok) {
     state.projects = outcome.projects
     applyListProject()
     render(['composer', 'list'])
+  }
+}
+
+// --- Bot Items catalog & refresh -----------------------------------------------------------
+
+async function loadBotItems(refresh = false, announce = false): Promise<void> {
+  if (state.botItemsLoading) {
+    return
+  }
+  state.botItemsLoading = true
+  render(['header', ...(state.row?.kind === 'bind' ? (['list'] as const) : []), ...(state.formBind ? formRegion(state.formBind.scope) : [])])
+
+  const outcome = await ask(
+    refresh ? orca.plugin.request('botItems.refresh') : orca.plugin.request('botItems.list', { refresh: false })
+  )
+  state.botItemsLoading = false
+  if (outcome.ok) {
+    state.bots = outcome.bots
+    state.botItems = outcome.items
+    state.botItemsLoaded = true
+    await readTodos()
+    render(['header', 'composer', 'summary', 'list'])
+    if (announce) {
+      showToast('neutral', `Synced ${outcome.items.length} items from ${outcome.bots.length} local ${outcome.bots.length === 1 ? 'bot' : 'bots'}.`)
+    }
+  } else {
+    render(['header', 'composer', 'list'])
+    if (announce) {
+      showToast('danger', `Could not refresh Bot Items: ${outcome.error}`)
+    }
   }
 }
 
@@ -453,14 +438,10 @@ function formIn(scope: string): TaskForm | null {
   return state.row?.kind === 'edit' ? state.row.form : null
 }
 
-// --- the task form's pickers ---------------------------------------------------------------
-
-/** Where a form of `scope` is drawn. */
 function formRegion(scope: string): Region[] {
   return scope === 'add' ? ['composer'] : ['list']
 }
 
-/** The open picker's choices, or its button when `button` is set. */
 function pickerElements(scope: string, field: string, button = false): HTMLElement[] {
   const selector = button
     ? `[data-act="picker-toggle"][data-value="${field}"][data-scope="${scope}"]`
@@ -468,7 +449,6 @@ function pickerElements(scope: string, field: string, button = false): HTMLEleme
   return [...document.querySelectorAll<HTMLElement>(selector)]
 }
 
-/** Opens or closes a picker of the task form; an opened one puts the focus on its current choice. */
 function togglePicker(field: 'project' | 'priority' | 'list', scope: 'add' | 'edit'): void {
   const open = state.picker?.field === field && state.picker.scope === scope
   state.picker = open ? null : { field, scope }
@@ -480,14 +460,12 @@ function togglePicker(field: 'project' | 'priority' | 'list', scope: 'add' | 'ed
   }
 }
 
-/** Closes the open picker, giving the focus back to its button when `refocus` is set. */
 function closePicker(refocus: boolean): void {
   const open = state.picker
   if (!open) {
     return
   }
   state.picker = null
-  // Only the list goes: redrawing the form would lose a click meant for its text box.
   document.querySelectorAll('.picker-popover').forEach((list) => list.remove())
   const button = pickerElements(open.scope, open.field, true)[0]
   button?.setAttribute('aria-expanded', 'false')
@@ -496,7 +474,6 @@ function closePicker(refocus: boolean): void {
   }
 }
 
-/** Starts a new to-do's form in the list's project, unless its project was chosen by hand. */
 function applyListProject(): void {
   const next = withListProject(state.draft, currentList(state.prefs), projectChoices(state))
   if (next !== state.draft) {
@@ -505,10 +482,8 @@ function applyListProject(): void {
   }
 }
 
-/** A project picked in the form: none, one of the listed names, or a new name to type. */
 function pickProject(scope: string, value: string): void {
   state.picker = null
-  // Picked by hand: it stays when the list changes, until the to-do is added.
   if (value === 'other') {
     changeForm(scope, { custom: true, picked: true })
     render(formRegion(scope))
@@ -532,6 +507,17 @@ function changeForm(scope: string, patch: Partial<TaskForm>): void {
   }
 }
 
+function clearFormBotItem(scope: string): void {
+  if (scope === 'add') {
+    const { botItem: _botItem, ...rest } = state.draft
+    state.draft = rest
+    saveDraftSoon()
+  } else if (state.row?.kind === 'edit') {
+    const { botItem: _botItem, ...rest } = state.row.form
+    state.row = { ...state.row, form: rest }
+  }
+}
+
 function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
@@ -541,9 +527,9 @@ function submitForm(scope: string): void {
   if (!form || !form.text.trim()) {
     return
   }
+  state.formBind = null
   if (scope === 'add') {
     setTodos(addTodo(state.todos, form, newId(), Date.now(), state.prefs.list))
-    // The list's project if it has one, else the same project: the next to-do is one step shorter.
     const project = (form.custom ? form.customProject : form.project).trim()
     state.draft = withListProject({ ...EMPTY_FORM, project }, currentList(state.prefs), projectChoices(state))
     save(DRAFT_KEY, state.draft)
@@ -556,6 +542,9 @@ function submitForm(scope: string): void {
 }
 
 function closeForm(scope: string): void {
+  if (state.formBind?.scope === scope) {
+    state.formBind = null
+  }
   if (scope === 'add') {
     state.adding = false
   } else {
@@ -564,85 +553,14 @@ function closeForm(scope: string): void {
   render(['header', 'composer', 'list'])
 }
 
-// --- sending to agents and opening workspaces ----------------------------------------------
+// --- opening local workspaces --------------------------------------------------------------
 
 function todoOf(id: string | undefined): Todo | undefined {
   return state.todos.find((todo) => todo.id === id)
 }
 
-async function openSend(todo: Todo): Promise<void> {
-  state.row = { kind: 'send', id: todo.id, send: startSend(state.projects, todo) }
-  render(['list'])
-  // Workspaces on a paired server come and go without an event: refresh for the next time.
-  void loadProjects()
-  const outcome = await ask(orca.plugin.request('agents.list'))
-  // The person may have closed it or opened another to-do's while the worker answered.
-  if (state.row?.kind !== 'send' || state.row.id !== todo.id) {
-    return
-  }
-  state.row = {
-    ...state.row,
-    send: withAgents(state.projects, state.row.send, outcome.ok ? outcome.agents : [], todo)
-  }
-  render(['list'])
-}
-
-async function submitSend(todo: Todo): Promise<void> {
-  if (state.row?.kind !== 'send' || !canSend(state.projects, state.row.send)) {
-    return
-  }
-  const send = state.row.send
-  state.row = { ...state.row, send: { ...send, busy: true } }
-  render(['list'])
-
-  const toNew = send.target === NEW_AGENT
-  const workspace = findWorkspace(state.projects, send.workspace)
-  const agent = send.agents?.find((candidate) => agentKey(candidate) === send.target)
-  const outcome: Outcome<{ terminalId?: string }> =
-    toNew && workspace
-      ? await ask(
-          orca.plugin.request('agent.launch', {
-            ...workspaceRef(workspace),
-            agent: state.prefs.agentKind,
-            prompt: todo.text,
-            todoId: todo.id,
-            title: AGENT_KINDS.find((candidate) => candidate.value === state.prefs.agentKind)?.label ?? state.prefs.agentKind
-          })
-        )
-      : agent
-        ? await ask(
-            orca.plugin.request('agent.send', {
-              terminalId: agent.terminalId,
-              ...(agent.environment ? { environmentId: agent.environment.id } : {}),
-              prompt: todo.text,
-              todoId: todo.id,
-              title: agent.title,
-              workspaceId: agent.workspaceId,
-              agent: agent.agent
-            })
-          )
-        : { ok: false, error: 'That agent is no longer listed.' }
-
-  const stillOpen = state.row?.kind === 'send' && state.row.id === todo.id
-  if (!outcome.ok) {
-    if (state.row?.kind === 'send' && stillOpen) {
-      // Left open, so another agent can be picked.
-      state.row = { ...state.row, send: { ...state.row.send, busy: false } }
-      render(['list'])
-    }
-    showToast('danger', `Could not send the to-do: ${outcome.error}`)
-    return
-  }
-  // The worker has recorded the agent on the to-do; the card follows it from storage.
-  if (stillOpen) {
-    state.row = null
-  }
-  render(['list'])
-  showToast('success', toNew ? 'Started a new agent with the to-do.' : 'Sent the to-do to the agent.')
-}
-
-async function openWorkspace(key: string): Promise<void> {
-  const workspace = findWorkspace(state.projects, key)
+async function openWorkspace(workspaceId: string): Promise<void> {
+  const workspace = findWorkspace(state.projects, workspaceId)
   if (!workspace) {
     return
   }
@@ -660,7 +578,7 @@ function jump(todo: Todo): void {
     return
   }
   if (project.workspaces.length === 1) {
-    void openWorkspace(`${project.workspaces[0].environment?.id ?? ''}|${project.workspaces[0].id}`)
+    void openWorkspace(project.workspaces[0].id)
   } else {
     state.row = { kind: 'jump', id: todo.id }
     render(['list'])
@@ -669,7 +587,6 @@ function jump(todo: Todo): void {
 
 // --- re-ordering ---------------------------------------------------------------------------
 
-/** Stores a new order and lists by it: a hand-made order means nothing under another sort. */
 function reorder(next: Todo[]): void {
   state.row = null
   if (next.some((todo, index) => todo.id !== state.todos[index]?.id)) {
@@ -683,7 +600,6 @@ function gripOf(id: string): HTMLElement | undefined {
   return [...document.querySelectorAll<HTMLElement>('[data-drag]')].find((grip) => grip.dataset.drag === id)
 }
 
-/** Moves a to-do one place from its handle with the arrow keys, keeping the handle focused. */
 function nudgeFromGrip(id: string, direction: 'up' | 'down'): void {
   reorder(nudgeTodo(state.todos, shownTodos(), id, direction))
   const grip = gripOf(id)
@@ -700,7 +616,6 @@ function clearDropMarks(): void {
     .forEach((row) => row.classList.remove('drop-before', 'drop-after', 'dragging'))
 }
 
-/** The row under the pointer and which half of it, when the dragged task may land there. */
 function dropPlace(event: DragEvent): { row: HTMLElement; place: 'before' | 'after' } | null {
   const row = (event.target as HTMLElement).closest<HTMLElement>('.row[data-id]')
   if (!dragged || !row || row.dataset.id === dragged) {
@@ -724,10 +639,8 @@ document.addEventListener('dragstart', (event) => {
   dragged = grip.dataset.drag ?? null
   event.dataTransfer.effectAllowed = 'move'
   event.dataTransfer.setData('text/plain', dragged ?? '')
-  // The whole card follows the pointer, held where it was grabbed.
   const box = row.getBoundingClientRect()
   event.dataTransfer.setDragImage(row, event.clientX - box.left, event.clientY - box.top)
-  // After the browser has taken its picture of the card, so the picture is not dimmed.
   requestAnimationFrame(() => {
     row.classList.add('dragging')
     document.body.classList.add('is-dragging')
@@ -762,7 +675,7 @@ document.addEventListener('dragend', () => {
   clearDropMarks()
 })
 
-// --- the vault folder ----------------------------------------------------------------------
+// --- settings: vault folder & autoTickOnItemDone -------------------------------------------
 
 function startVaultEdit(): void {
   state.editingVault = true
@@ -772,10 +685,8 @@ function startVaultEdit(): void {
   input?.select()
 }
 
-/** Saves the folder in the box as the vault folder setting, once the worker has found it. */
 async function saveVault(): Promise<void> {
   const input = document.querySelector<HTMLInputElement>('[data-input="vault"]')
-  // Windows' "Copy as path" puts quotes around it.
   const folder = (input?.value ?? '').trim().replace(/^"(.*)"$/, '$1').trim()
   if (folder) {
     const check = await orca.plugin.request('vault.check', { folder }).catch(() => null)
@@ -795,42 +706,28 @@ async function saveVault(): Promise<void> {
   showToast('success', folder ? `Syncing the lists with ${folder}` : 'Vault sync is off')
 }
 
-/** Turns "Let agents add to-dos" on or off; the worker installs or removes the skill as it hears it. */
-async function toggleAgentSkill(): Promise<void> {
-  const next = !state.agentSkill
+async function toggleAutoTick(): Promise<void> {
+  const next = !state.autoTickOnItemDone
   try {
-    await orca.settings.set('agentSkill', next)
+    await orca.settings.set('autoTickOnItemDone', next)
   } catch (error) {
     return showToast('danger', `Could not change the setting: ${report(error)}`)
   }
-  state.agentSkill = next
+  state.autoTickOnItemDone = next
   render(['header'])
-  showToast(
-    'success',
-    next ? 'Agents can add to-dos. Start a new agent session for it to see the skill.' : 'Agents can no longer add to-dos: the skill is removed.'
-  )
+  showToast('neutral', next ? 'To-dos will auto-tick when their Bot Item is Done.' : 'Bound Bot Items will update badge only.')
 }
 
-async function loadAgentSkill(): Promise<void> {
-  const [setting, removed] = await Promise.all([
-    orca.settings.get('agentSkill').catch(() => undefined),
-    orca.storage.get(SKILL_REMOVED_KEY).catch(() => null)
+async function loadSettings(): Promise<void> {
+  const [vault, autoTick] = await Promise.all([
+    orca.settings.get('vaultFolder').catch(() => undefined),
+    orca.settings.get('autoTickOnItemDone').catch(() => undefined)
   ])
-  const on = setting === true
-  if (on !== state.agentSkill || (removed === true) !== state.skillRemoved) {
-    state.agentSkill = on
-    state.skillRemoved = removed === true
-    if (state.popover === 'lists' && !state.editingVault) {
-      render(['header'])
-    }
-  }
-}
-
-async function loadVaultFolder(): Promise<void> {
-  const value = await orca.settings.get('vaultFolder').catch(() => undefined)
-  const folder = typeof value === 'string' ? value.trim() : ''
-  if (folder !== state.vaultFolder) {
+  const folder = typeof vault === 'string' ? vault.trim() : ''
+  const tick = autoTick !== false
+  if (folder !== state.vaultFolder || tick !== state.autoTickOnItemDone) {
     state.vaultFolder = folder
+    state.autoTickOnItemDone = tick
     if (state.popover === 'lists' && !state.editingVault) {
       render(['header'])
     }
@@ -839,7 +736,6 @@ async function loadVaultFolder(): Promise<void> {
 
 // --- renaming the list ---------------------------------------------------------------------
 
-/** Keeps the rename box as wide as its text where the browser cannot size it from CSS alone. */
 function fitTitle(input: HTMLInputElement): void {
   if (!CSS.supports('field-sizing', 'content')) {
     input.style.width = `calc(${Math.max(input.value.length, 6) + 1}ch + 14px)`
@@ -858,19 +754,16 @@ function startRename(): void {
   }
 }
 
-/** Ends renaming, keeping what was typed unless it was cancelled. */
 function endRename(keep: boolean): void {
   if (!state.renaming) {
     return
   }
   const input = document.querySelector<HTMLInputElement>('[data-input="title"]')
-  // Cleared first: redrawing the header blurs the text box, which would end the rename twice.
   state.renaming = false
   if (keep && input) {
     const next = renameList(state.prefs, state.prefs.list, input.value)
     if (currentList(next).title !== currentList(state.prefs).title) {
       setPrefs(next)
-      // The project may be guessed from the name.
       applyListProject()
     }
   }
@@ -889,7 +782,6 @@ function pickList(id: string): void {
   render()
 }
 
-/** Shows every list's to-dos. New ones still go to the list last shown, which the form can change. */
 function showAllLists(): void {
   state.allLists = true
   state.popover = null
@@ -898,8 +790,6 @@ function showAllLists(): void {
   render()
 }
 
-/** Sets the project new to-dos in this list start with, from the default project menu. */
-/** Sets the project new to-dos in a list start with, from that list's default project choice. */
 function pickListProject(value: string): void {
   const id = state.pickingListProject
   state.pickingListProject = null
@@ -909,13 +799,11 @@ function pickListProject(value: string): void {
   const project =
     value === LIST_PROJECT_AUTO ? null : value.startsWith(PROJECT_PREFIX) ? value.slice(PROJECT_PREFIX.length) : NO_PROJECT
   setPrefs(setListProject(state.prefs, id, project))
-  // A choice made here is the person's latest word on the project, over one picked in the form.
   if (id === state.prefs.list) {
     state.draft = { ...state.draft, picked: false }
     applyListProject()
     saveDraftSoon()
   }
-  // Back to the lists, in the menu that is still open.
   render(['header', 'summary', 'composer'])
 }
 
@@ -923,7 +811,6 @@ function newList(): void {
   setPrefs(addList(state.prefs, `l${newId()}`, 'New list'))
   state.allLists = false
   state.row = null
-  // Named straight away: a list called "New list" is not what anyone wants.
   startRename()
   render(['summary', 'list'])
   const input = document.querySelector<HTMLInputElement>('[data-input="title"]')
@@ -931,7 +818,6 @@ function newList(): void {
   input?.select()
 }
 
-/** Deletes a list and its to-dos; the first list is never deleted. */
 function deleteList(id: string): void {
   state.confirmList = null
   if (id === DEFAULT_LIST || !state.prefs.lists.some((list) => list.id === id)) {
@@ -939,11 +825,9 @@ function deleteList(id: string): void {
   }
   setTodos(state.todos.filter((todo) => (todo.list ?? DEFAULT_LIST) !== id))
   setPrefs(removeList(state.prefs, id))
-  // The menu stays open on the lists that are left.
   render()
 }
 
-/** Renames a list in place, in the header: shows it first when it is not the one shown. */
 function renameListAt(id: string): void {
   if (id !== state.prefs.list || state.allLists) {
     state.allLists = false
@@ -955,7 +839,6 @@ function renameListAt(id: string): void {
   startRename()
 }
 
-/** Offers text as a file to save. Orca shows its save dialog; the plugin never learns the path. */
 function saveFile(name: string, mimeType: string, data: string): void {
   state.popover = null
   render(['header'])
@@ -995,7 +878,6 @@ function importText(source: string): void {
 document.getElementById('import-file')?.addEventListener('change', (event) => {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  // Cleared, so choosing the same file again is still a change.
   input.value = ''
   if (file) {
     file
@@ -1010,7 +892,6 @@ async function copyText(text: string): Promise<boolean> {
     await navigator.clipboard.writeText(text)
     return true
   } catch {
-    // The frame may not be allowed the clipboard API; the older way works from a click.
     const area = document.createElement('textarea')
     area.value = text
     area.style.position = 'fixed'
@@ -1023,44 +904,6 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** Copies a to-do as an agent would get it, with how to report back. */
-async function copyHandoff(todo: Todo): Promise<void> {
-  state.row = null
-  render(['list'])
-  const outcome = await ask(orca.plugin.request('handoff.text', { todoId: todo.id }))
-  if (!outcome.ok) {
-    showToast('danger', `Could not copy: ${outcome.error}`)
-    return
-  }
-  const copied = await copyText(outcome.text)
-  showToast(copied ? 'success' : 'danger', copied ? 'Copied. Paste it to an agent.' : 'Could not copy to the clipboard.')
-}
-
-/** Goes to the agent a to-do was sent to: its terminal, its resumed session, or its workspace. */
-async function openAgent(todo: Todo): Promise<void> {
-  const outcome = await ask(orca.plugin.request('agent.open', { todoId: todo.id }))
-  if (!outcome.ok) {
-    showToast('danger', `Could not open the agent: ${outcome.error}`)
-  } else if (outcome.how === 'resumed') {
-    showToast('success', "Its terminal had closed: resumed the agent's session.")
-  } else if (outcome.how === 'workspace') {
-    showToast('neutral', 'Its terminal has closed: opened its workspace.')
-  }
-}
-
-async function copyInboxInstructions(): Promise<void> {
-  state.popover = null
-  render(['header'])
-  try {
-    const { path } = await orca.plugin.request('inbox.path')
-    const copied = await copyText(inboxInstructions(path))
-    showToast(copied ? 'success' : 'danger', copied ? 'Copied. Paste it to an agent.' : 'Could not copy to the clipboard.')
-  } catch (error) {
-    showToast('danger', `Could not copy: ${report(error)}`)
-  }
-}
-
-/** Opens the form for a new to-do, ready to type in. */
 function openComposer(): void {
   state.adding = true
   state.popover = null
@@ -1076,7 +919,6 @@ document.addEventListener('focusout', (event) => {
 
 // --- search --------------------------------------------------------------------------------
 
-/** Shows or hides the search box. Closing it also clears the search: a hidden box must not keep narrowing the list. */
 function setSearching(on: boolean): void {
   const input = document.getElementById('search') as HTMLInputElement
   state.searching = on
@@ -1100,11 +942,14 @@ function onAct(act: string, target: HTMLElement): void {
   const todo = todoOf(target.dataset.id)
 
   switch (act) {
+    case 'bot-refresh':
+      return void loadBotItems(true, true)
     case 'add-toggle':
       if (!state.adding) {
         return openComposer()
       }
       state.adding = false
+      state.formBind = null
       state.popover = null
       return render(['header', 'composer'])
     case 'title-edit':
@@ -1150,13 +995,11 @@ function onAct(act: string, target: HTMLElement): void {
         exportMarkdown(state.todos, currentList(state.prefs))
       )
     case 'export-json':
-      return saveFile('simple-todo-backup.json', 'application/json', exportJson(state.todos, state.prefs.lists, Date.now()))
+      return saveFile('focus-todo-backup.json', 'application/json', exportJson(state.todos, state.prefs.lists, Date.now()))
     case 'import':
       state.popover = null
       render(['header'])
       return (document.getElementById('import-file') as HTMLInputElement).click()
-    case 'copy-inbox':
-      return void copyInboxInstructions()
     case 'vault-edit':
       return startVaultEdit()
     case 'vault-cancel':
@@ -1164,8 +1007,8 @@ function onAct(act: string, target: HTMLElement): void {
       return render(['header'])
     case 'vault-save':
       return void saveVault()
-    case 'skill-toggle':
-      return void toggleAgentSkill()
+    case 'auto-tick-toggle':
+      return void toggleAutoTick()
     case 'search-toggle':
       return setSearching(!state.searching)
     case 'form-submit':
@@ -1176,7 +1019,51 @@ function onAct(act: string, target: HTMLElement): void {
       const form = formIn(scope)
       if (form) {
         changeForm(scope, { preview: !form.preview })
-        render(scope === 'add' ? ['composer'] : ['list'])
+        render(formRegion(scope))
+      }
+      return
+    }
+    case 'form-bind-toggle': {
+      if (scope !== 'add' && scope !== 'edit') {
+        return
+      }
+      const open = state.formBind?.scope === scope
+      state.formBind = open ? null : { scope, bind: { ...EMPTY_BIND } }
+      render(formRegion(scope))
+      if (!open) {
+        if (!state.botItemsLoaded) {
+          void loadBotItems(false, false)
+        }
+        document.querySelector<HTMLInputElement>(`[data-input="form-bind-search"][data-scope="${scope}"]`)?.focus()
+      }
+      return
+    }
+    case 'form-bind-close':
+      state.formBind = null
+      return render(formRegion(scope))
+    case 'form-bind-clear':
+      clearFormBotItem(scope)
+      state.formBind = null
+      return render(formRegion(scope))
+    case 'form-bind-bot':
+      if (state.formBind?.scope === scope) {
+        state.formBind = { scope, bind: { ...state.formBind.bind, bot: value } }
+        render(formRegion(scope))
+      }
+      return
+    case 'form-bind-toggle-closed':
+      if (state.formBind?.scope === scope) {
+        state.formBind = { scope, bind: { ...state.formBind.bind, showClosed: !state.formBind.bind.showClosed } }
+        render(formRegion(scope))
+      }
+      return
+    case 'form-bind-pick': {
+      const uid = target.dataset.uid ?? ''
+      const found = state.botItems.find((item) => item.uid === uid)
+      if (found) {
+        changeForm(scope, { botItem: bindingFromItem(found, Date.now()) })
+        state.formBind = null
+        render(formRegion(scope))
       }
       return
     }
@@ -1222,7 +1109,6 @@ function onAct(act: string, target: HTMLElement): void {
       setPrefs({ due: value as DueFilter })
       return render(['header', 'summary', 'list'])
     case 'tag':
-      // A tag on a card narrows the list to that tag; pressing it again widens it back.
       setPrefs({ tags: state.prefs.tags.length === 1 && state.prefs.tags[0] === value ? [] : [value] })
       return render(['header', 'summary', 'list'])
 
@@ -1243,7 +1129,6 @@ function onAct(act: string, target: HTMLElement): void {
     case 'clear-yes': {
       state.confirmClear = false
       const before = state.todos
-      // Only the done to-dos in view: a filter or search narrows what is cleared.
       const ids = shownTodos()
         .filter((item) => item.done)
         .map((item) => item.id)
@@ -1327,8 +1212,67 @@ function onAct(act: string, target: HTMLElement): void {
         render(['header', 'summary', 'list'])
       }
       return
+    case 'bind':
+      if (todo) {
+        const closing = state.row?.kind === 'bind' && state.row.id === todo.id
+        state.row = closing ? null : { kind: 'bind', id: todo.id, bind: { ...EMPTY_BIND } }
+        state.popover = null
+        render(['header', 'summary', 'list'])
+        if (!closing) {
+          if (!state.botItemsLoaded) {
+            void loadBotItems(false, false)
+          }
+          document.querySelector<HTMLInputElement>(`[data-input="bind-search"][data-id="${todo.id}"]`)?.focus()
+        }
+      }
+      return
+    case 'bind-bot':
+      if (state.row?.kind === 'bind' && state.row.id === todo?.id) {
+        state.row = { ...state.row, bind: { ...state.row.bind, bot: value } }
+        render(['list'])
+      }
+      return
+    case 'bind-toggle-closed':
+      if (state.row?.kind === 'bind' && state.row.id === todo?.id) {
+        state.row = { ...state.row, bind: { ...state.row.bind, showClosed: !state.row.bind.showClosed } }
+        render(['list'])
+      }
+      return
+    case 'bind-pick': {
+      const uid = target.dataset.uid ?? ''
+      const found = state.botItems.find((item) => item.uid === uid)
+      if (todo && found) {
+        setTodos(bindTodoItem(state.todos, todo.id, found, Date.now()))
+        state.row = null
+        render()
+        showToast('success', `Bound to ${found.botName} #${found.number}.`)
+      }
+      return
+    }
+    case 'unbind-item':
+      if (todo && todo.botItem) {
+        const before = state.todos
+        const label = `${todo.botItem.botName} #${todo.botItem.itemNumber}`
+        setTodos(unbindTodoItem(before, todo.id))
+        state.row = null
+        render()
+        showToast('neutral', `Unbound ${label}.`, before)
+      }
+      return
+    case 'copy-item-ref':
+      if (value) {
+        if (state.row?.kind === 'menu') {
+          state.row = null
+          render(['list'])
+        }
+        void copyText(value).then((copied) =>
+          showToast(copied ? 'success' : 'danger', copied ? `Copied ${value}.` : 'Could not copy to the clipboard.')
+        )
+      }
+      return
     case 'edit':
       if (todo) {
+        state.formBind = null
         state.row = { kind: 'edit', id: todo.id, form: formOf(todo) }
         render(['list'])
         focusField('text', 'edit')
@@ -1360,7 +1304,6 @@ function onAct(act: string, target: HTMLElement): void {
       }
       return
     case 'pick-list':
-      // Which list a new to-do goes to while every list is shown: the one last shown.
       if (state.prefs.lists.some((list) => list.id === value)) {
         state.picker = null
         setPrefs({ list: value })
@@ -1400,21 +1343,10 @@ function onAct(act: string, target: HTMLElement): void {
       }
       return
     case 'project-color':
-      // Every card of the project, and the filter menu, take the new color.
       if (todo?.project && isProjectColor(value)) {
         setPrefs({ projectColors: { ...state.prefs.projectColors, [todo.project.toLowerCase()]: value } })
         state.row = null
         render()
-      }
-      return
-    case 'agent-open':
-      if (todo) {
-        void openAgent(todo)
-      }
-      return
-    case 'copy-handoff':
-      if (todo) {
-        void copyHandoff(todo)
       }
       return
     case 'copy-ref':
@@ -1424,30 +1356,14 @@ function onAct(act: string, target: HTMLElement): void {
         )
       }
       return
-    case 'send':
-      // The card's own button closes what it opened; the menu's item only opens.
-      if (state.row?.kind === 'send' && state.row.id === todo?.id) {
-        state.row = null
-        render(['list'])
-      } else if (todo) {
-        void openSend(todo)
-      }
-      return
     case 'row-close':
       state.row = null
       return render(['list'])
 
     case 'open-workspace':
       return void openWorkspace(value)
-    case 'send-to':
-      if (todo && state.row?.kind === 'send' && state.row.id === todo.id) {
-        state.row = { ...state.row, send: { ...state.row.send, target: value } }
-        void submitSend(todo)
-      }
-      return
 
     case 'box': {
-      // A task box inside a to-do: tick it in the text itself.
       const index = Number(target.dataset.box)
       if (todo && Number.isInteger(index)) {
         setTodos(patchTodo(state.todos, todo.id, { text: toggleTaskBox(todo.text, index) }))
@@ -1457,7 +1373,6 @@ function onAct(act: string, target: HTMLElement): void {
     }
     case 'link': {
       const href = target.dataset.href
-      // Older Orca has no way for a panel to open a link.
       if (href && orca.shell) {
         orca.shell.openExternal(href).catch((error: unknown) => {
           showToast('danger', `Could not open the link: ${report(error)}`)
@@ -1475,13 +1390,11 @@ function onAct(act: string, target: HTMLElement): void {
 document.addEventListener('click', (event) => {
   const target = event.target as HTMLElement
   const control = target.closest<HTMLElement>('[data-act]')
-  // A click anywhere else closes what floats: the filter, the sort list, a row's menu or agents,
-  // a picker of the task form.
   if (state.picker && !target.closest('.popover') && !control?.matches('[data-act="picker-toggle"]')) {
     closePicker(false)
   }
-  if (!target.closest('.popover') && !control?.matches('[data-act$="-toggle"], [data-act="menu"], [data-act="send"]')) {
-    const hadMenu = state.row?.kind === 'menu' || state.row?.kind === 'send'
+  if (!target.closest('.popover') && !control?.matches('[data-act$="-toggle"], [data-act="menu"]')) {
+    const hadMenu = state.row?.kind === 'menu'
     if (state.popover !== null || hadMenu) {
       state.popover = null
       if (hadMenu) {
@@ -1494,7 +1407,6 @@ document.addEventListener('click', (event) => {
     }
   }
   if (control && !(control as HTMLButtonElement).disabled) {
-    // A link or task box inside a label must not also act as the label.
     if (control.dataset.act === 'link') {
       event.preventDefault()
     }
@@ -1502,22 +1414,20 @@ document.addEventListener('click', (event) => {
   }
 })
 
-// Double-clicking a to-do opens it for editing. Its controls keep their own meaning: a quick
-// second click on a tick box, a button, a link or the drag handle is not a request to edit.
 document.addEventListener('dblclick', (event) => {
   const target = event.target as HTMLElement
   const row = target.closest<HTMLElement>('.row[data-id]')
   if (!row || row.classList.contains('editing')) {
     return
   }
-  if (target.closest('button, a, input, select, textarea, label, .grip, .popover, .section')) {
+  if (target.closest('button, a, input, select, textarea, label, .grip, .popover, .section, .bot-item-card')) {
     return
   }
   const todo = todoOf(row.dataset.id)
   if (todo) {
-    // The double click selected a word; that selection belongs to text about to be replaced.
     window.getSelection()?.removeAllRanges()
     state.popover = null
+    state.formBind = null
     state.row = { kind: 'edit', id: todo.id, form: formOf(todo) }
     render(['header', 'summary', 'list'])
     focusField('text', 'edit')
@@ -1533,19 +1443,29 @@ function onInput(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
       state.search = field.value
       state.confirmClear = false
       return render(['summary', 'list'])
+    case 'bind-search':
+      if (state.row?.kind === 'bind') {
+        state.row = { ...state.row, bind: { ...state.row.bind, query: field.value } }
+        render(['list'])
+      }
+      return
+    case 'form-bind-search':
+      if (state.formBind && state.formBind.scope === scope) {
+        state.formBind = { ...state.formBind, bind: { ...state.formBind.bind, query: field.value } }
+        render(formRegion(scope))
+      }
+      return
     case 'text': {
       const form = formIn(scope)
       if (!form || !(field instanceof HTMLTextAreaElement)) {
         return
       }
-      // Typing `[` after a list marker completes the task box.
       const assisted = completeTaskBox(form.text, field.value)
       if (assisted !== field.value) {
         const caret = (field.selectionStart ?? field.value.length) + (assisted.length - field.value.length)
         field.value = assisted
         field.setSelectionRange(caret, caret)
       }
-      // Only the submit button depends on the text: no redraw while typing.
       syncText(field)
       updateMenu(field)
       return
@@ -1558,16 +1478,7 @@ function onInput(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
       return changeForm(scope, { tags: field.value })
     case 'due':
       changeForm(scope, { due: field.value })
-      // Only how the empty date box is drawn depends on it.
       field.classList.toggle('unset', !field.value)
-      return
-    case 'send-agent':
-      return setPrefs({ agentKind: field.value })
-    case 'send-workspace':
-      if (state.row?.kind === 'send') {
-        state.row = { ...state.row, send: { ...state.row.send, workspace: field.value } }
-        render(['list'])
-      }
       return
   }
 }
@@ -1588,13 +1499,11 @@ document.addEventListener('change', (event) => {
 
 document.addEventListener('keydown', (event) => {
   const target = event.target as HTMLElement
-  // A focused drag handle moves its to-do with the arrow keys.
   const grip = target.closest<HTMLElement>('[data-drag]')
   if (grip?.dataset.drag && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
     event.preventDefault()
     return nudgeFromGrip(grip.dataset.drag, event.key === 'ArrowUp' ? 'up' : 'down')
   }
-  // While the "/" menu is open, the keys that move through a list belong to it.
   if (caretMenu && target === caretMenu.field) {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
@@ -1632,7 +1541,6 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && target.id === 'search') {
     return setSearching(false)
   }
-  // In an open picker of the task form, the arrow keys move between its choices.
   if (state.picker && target.matches('[role="option"]') && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
     event.preventDefault()
     const choices = pickerElements(state.picker.scope, state.picker.field)
@@ -1645,9 +1553,13 @@ document.addEventListener('keydown', (event) => {
     return closePicker(true)
   }
   if (event.key === 'Escape') {
-    if (state.popover !== null || state.row?.kind === 'menu' || state.row?.kind === 'send') {
+    if (state.formBind !== null) {
+      const scope = state.formBind.scope
+      state.formBind = null
+      render(formRegion(scope))
+    } else if (state.popover !== null || state.row?.kind === 'menu') {
       state.popover = null
-      if (state.row?.kind === 'menu' || state.row?.kind === 'send') {
+      if (state.row?.kind === 'menu') {
         state.row = null
       }
       render(['header', 'summary', 'list'])
@@ -1680,7 +1592,6 @@ document.addEventListener('keydown', (event) => {
   if (event.shiftKey || event.altKey || target.selectionStart !== target.selectionEnd) {
     return
   }
-  // Enter in a list continues it, or ends it on an empty item.
   const caret = target.selectionStart
   const before = target.value
   const plain = `${before.slice(0, caret)}\n${before.slice(caret)}`
@@ -1696,9 +1607,6 @@ document.addEventListener('keydown', (event) => {
 
 // --- tooltips ------------------------------------------------------------------------------
 
-// The panel's own tooltip, for controls with a `data-tip`: it shows sooner than the browser's
-// and is kept inside the panel. It only repeats what the control's label already says, for
-// pointers; keyboard focus shows it too.
 const tip = document.createElement('div')
 tip.className = 'tip'
 tip.setAttribute('role', 'tooltip')
@@ -1714,7 +1622,6 @@ function showTip(target: HTMLElement): void {
   tipFor = target
   tip.textContent = target.dataset.tip ?? ''
   tip.hidden = false
-  // Above the control when there is room, else below; never past the panel's edges.
   const box = target.getBoundingClientRect()
   const width = tip.offsetWidth
   const height = tip.offsetHeight
@@ -1774,13 +1681,8 @@ async function start(): Promise<void> {
   applyListProject()
   render()
 
-  // Another open panel of this plugin, or the worker, changed the list.
   orca.storage.onDidChange(({ key }) => {
-    if (key === SKILL_REMOVED_KEY) {
-      return void loadAgentSkill()
-    }
     if (key === PREFS_KEY) {
-      // Read once the panel's own changes are in: until then the stored lists may be older.
       if (pendingPrefs > 0) {
         prefsMeanwhile = true
         return
@@ -1789,7 +1691,6 @@ async function start(): Promise<void> {
       return
     }
     if (key === REFS_KEY) {
-      // The worker gave addresses to to-dos from the inbox.
       void orca.storage.get(REFS_KEY).then((stored) => {
         refState = parseRefState(stored)
       })
@@ -1798,7 +1699,6 @@ async function start(): Promise<void> {
     if (key !== TODOS_KEY) {
       return
     }
-    // Read once the panel's own changes are all stored: until then it would show an older list.
     if (pendingChanges > 0) {
       storedMeanwhile = true
       return
@@ -1806,7 +1706,6 @@ async function start(): Promise<void> {
     void readTodos()
   })
 
-  // The quick-add shortcut: the worker says so to an open panel, and keeps it for one that is opening.
   orca.plugin.on('compose', () => openComposer())
   void orca.plugin
     .request('compose.take')
@@ -1817,18 +1716,22 @@ async function start(): Promise<void> {
     })
     .catch(() => undefined)
 
-  void loadVaultFolder()
-  void loadAgentSkill()
-  // Also changed under the plugin in Orca's Settings.
+  void loadSettings()
   orca.settings.onDidChange(() => {
-    void loadVaultFolder()
-    void loadAgentSkill()
+    void loadSettings()
   })
 
   void loadProjects()
+  // Refresh Bot Items on panel open so bound cards and the picker are immediately fresh.
+  void loadBotItems(true, false)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void loadBotItems(true, false)
+    }
+  })
+
   orca.on('workspace.created', () => void loadProjects())
   orca.on('workspace.removed', () => void loadProjects())
-  // Ages ("5m ago") move on while the panel stays open; nothing is redrawn mid-edit.
   setInterval(() => {
     if (state.row === null && state.popover === null) {
       render(['list'])
