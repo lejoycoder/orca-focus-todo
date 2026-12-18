@@ -22,24 +22,29 @@ function createLockToken(): string {
   return `${process.pid}:${Date.now()}:${lockSeq}:${Math.random().toString(36).slice(2, 10)}`
 }
 
-async function reapStaleLock(lockFile: string, observedRaw: string, staleMs: number): Promise<boolean> {
+async function acquireTakeoverGuard(lockFile: string, staleMs: number) {
   const takeoverFile = `${lockFile}.takeover`
-  let handle
   try {
-    handle = await open(takeoverFile, 'wx')
+    return await open(takeoverFile, 'wx')
   } catch (error) {
     if (errorCode(error) === 'EEXIST') {
       try {
         const guardInfo = await stat(takeoverFile)
-        if (Date.now() - guardInfo.mtimeMs >= staleMs) {
+        // Guarded operations are short; leave room for transient filesystem stalls before recovery.
+        if (Date.now() - guardInfo.mtimeMs >= Math.max(staleMs, 30_000)) {
           await rm(takeoverFile, { force: true }).catch(() => undefined)
         }
       } catch {
         // Takeover guard disappeared concurrently.
       }
     }
-    return false
+    return null
   }
+}
+
+async function reapStaleLock(lockFile: string, observedRaw: string, staleMs: number): Promise<boolean> {
+  const handle = await acquireTakeoverGuard(lockFile, staleMs)
+  if (!handle) return false
   try {
     await handle.close()
     const [info, currentRaw] = await Promise.all([stat(lockFile), readFile(lockFile, 'utf8')])
@@ -52,29 +57,43 @@ async function reapStaleLock(lockFile: string, observedRaw: string, staleMs: num
     return false
   } finally {
     await handle.close().catch(() => undefined)
-    await rm(takeoverFile, { force: true }).catch(() => undefined)
+    await rm(`${lockFile}.takeover`, { force: true }).catch(() => undefined)
   }
 }
 
-async function releaseOwnedLock(lockFile: string, token: string): Promise<void> {
-  for (let attempt = 0; attempt < 4; attempt++) {
+async function releaseOwnedLock(
+  lockFile: string,
+  token: string,
+  staleMs: number,
+  timeoutMs: number,
+  beforeDelete?: () => Promise<void>
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const handle = await acquireTakeoverGuard(lockFile, staleMs)
+    if (!handle) {
+      if (Date.now() >= deadline) return
+      await sleep(10 + Math.floor(Math.random() * 25))
+      continue
+    }
     try {
+      await handle.close()
       const current = await readFile(lockFile, 'utf8')
-      if (current.trim() !== token) {
-        return
-      }
+      if (current.trim() !== token) return
+      await beforeDelete?.()
       await rm(lockFile, { force: true })
       return
     } catch (error) {
       const code = errorCode(error)
-      if (code === 'ENOENT') {
-        return
-      }
-      if (attempt < 3 && code && RETRY_CODES.has(code)) {
-        await sleep(10 + attempt * 10)
+      if (code === 'ENOENT') return
+      if (code && RETRY_CODES.has(code) && Date.now() < deadline) {
+        await sleep(10)
         continue
       }
       return
+    } finally {
+      await handle.close().catch(() => undefined)
+      await rm(`${lockFile}.takeover`, { force: true }).catch(() => undefined)
     }
   }
 }
@@ -82,6 +101,7 @@ async function releaseOwnedLock(lockFile: string, token: string): Promise<void> 
 export interface LockOptions {
   staleMs?: number
   timeoutMs?: number
+  beforeReleaseDelete?: () => Promise<void>
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -200,7 +220,7 @@ export async function withStoreLock<T>(dir: string, run: () => Promise<T>, optio
     if (renewing) {
       await renewing
     }
-    await releaseOwnedLock(lockFile, token)
+    await releaseOwnedLock(lockFile, token, staleMs, timeoutMs, options.beforeReleaseDelete)
   }
 }
 

@@ -178,6 +178,56 @@ test('withStoreLock does not delete store.lock when ownership token has been rep
   })
 })
 
+test('stale takeover cannot remove a replacement lock while its owner is releasing', async () => {
+  await withTempDir(async (dir) => {
+    const lock = lockFilePath(dir)
+    let releaseValidated!: () => void
+    let continueRelease!: () => void
+    let secondEntered!: () => void
+    let releaseSecond!: () => void
+    const validated = new Promise<void>((resolve) => { releaseValidated = resolve })
+    const releaseGate = new Promise<void>((resolve) => { continueRelease = resolve })
+    const secondStarted = new Promise<void>((resolve) => { secondEntered = resolve })
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve })
+    let activeOwners = 0
+    let peakConcurrentLockOwners = 0
+    const runOwner = async (gate?: Promise<void>) => {
+      activeOwners++
+      peakConcurrentLockOwners = Math.max(peakConcurrentLockOwners, activeOwners)
+      if (gate) await gate
+      activeOwners--
+    }
+
+    const first = withStoreLock(dir, () => runOwner(), {
+      staleMs: 40,
+      timeoutMs: 2_000,
+      beforeReleaseDelete: async () => {
+        releaseValidated()
+        await releaseGate
+      }
+    })
+    await validated
+    const old = new Date(Date.now() - 10_000)
+    await utimes(lock, old, old)
+
+    const second = withStoreLock(dir, async () => {
+      secondEntered()
+      await runOwner(secondGate)
+    }, { staleMs: 40, timeoutMs: 2_000 })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    continueRelease()
+    await Promise.all([first, secondStarted])
+
+    const third = withStoreLock(dir, () => runOwner(), { staleMs: 40, timeoutMs: 2_000 })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    releaseSecond()
+    await Promise.all([second, third])
+    assert.equal(peakConcurrentLockOwners, 1)
+    const entries = await readdir(dir, { withFileTypes: true })
+    assert.deepEqual(entries.map((entry) => entry.name), [])
+  })
+})
+
 test('concurrent contenders taking over an unowned stale lock still serialize with peakConcurrentLockOwners === 1', async () => {
   await withTempDir(async (dir) => {
     const lock = lockFilePath(dir)
