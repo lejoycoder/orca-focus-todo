@@ -19,8 +19,7 @@ const todos: Todo[] = [
     done: false,
     createdAt: 4,
     list: 'work',
-    origin: 'agent',
-    agent: { terminalId: 't1', title: 'Claude', sentAt: 9, state: 'working' }
+    botItem: { botName: 'CEO', itemNumber: 276, uid: 'uid-276', status: 'in_progress', title: 'Focus Todo' }
   }
 ]
 
@@ -68,7 +67,7 @@ test('a first sync writes one note per list, open then done then archived', () =
       ''
     ].join('\n')
   )
-  assert.ok(result.writes[1].text.includes('- [ ] Plan sprint %%id:d created:4 from:agent%%'))
+  assert.ok(result.writes[1].text.includes('- [ ] Plan sprint %%id:d created:4 item:CEO#276 uid:uid-276%%'))
   assert.deepEqual(result.todos, todos)
 })
 
@@ -88,37 +87,137 @@ test('a note reads back as the same items, and nothing changes on the next sync'
   assert.deepEqual(again.todos, todos)
 })
 
-test('a box ticked in the vault marks the to-do done, and keeps its agent link', () => {
+test('a box ticked in the vault marks the to-do done, and keeps its bound bot item', () => {
   const { files, base } = first()
   const ticked = edit(files, 'Work.md', (text) => text.replace('- [ ] Plan sprint', '- [x] Plan sprint'))
   const result = run({ files: ticked, base })
   const sprint = result.todos.find((todo) => todo.id === 'd')
   assert.equal(sprint?.done, true)
   assert.equal(sprint?.doneAt, NOW)
-  assert.equal(sprint?.agent?.terminalId, 't1')
-  assert.equal(sprint?.origin, 'agent')
-  // Rewritten under "Done", with the time it was done.
-  assert.ok(result.writes[0].text.includes('## Done\n\n- [x] Plan sprint %%id:d created:4 done:1000000 from:agent%%'))
+  assert.deepEqual(sprint?.botItem, todos[3].botItem)
+  // Rewritten under "Done", with the time it was done and the item binding intact.
+  assert.ok(result.writes[0].text.includes('## Done\n\n- [x] Plan sprint %%id:d created:4 done:1000000 item:CEO#276 uid:uid-276%%'))
 })
 
-test('a note carries the address and card color, and an edit in the vault keeps them and the agent\'s report', () => {
-  const report = { kind: 'done' as const, text: 'Fixed it', at: 8 }
+test('a note carries the address, card color and bot item binding, and round-trips across machines', () => {
   const marked: Todo[] = todos.map((todo) =>
-    todo.id === 'd' ? { ...todo, ref: 'WRK-3', color: 'violet', agent: { ...todo.agent!, report } } : todo
+    todo.id === 'd'
+      ? { ...todo, ref: 'WRK-3', color: 'violet', botItem: { botName: '小星', itemNumber: 42, uid: 'u-42', status: 'needs_you', title: 'Laser', summary: 'Check?' } }
+      : todo
   )
   const start = run({ todos: marked })
   const work = start.writes.find((file) => file.name === 'Work.md')!
-  assert.ok(work.text.includes('- [ ] Plan sprint %%WRK-3 id:d created:4 from:agent color:violet%%'))
+  assert.ok(work.text.includes('- [ ] Plan sprint %%WRK-3 id:d created:4 color:violet item:小星#42 uid:u-42%%'))
 
-  // Retitled and recolored in Obsidian: the text and color are the note's, the rest the plugin's.
+  // Retitled and recolored in Obsidian: binding and its local synced status stay intact.
   const edited = edit(start.writes, 'Work.md', (text) => text.replace('Plan sprint', 'Plan the sprint').replace('color:violet', 'color:aqua'))
   const result = run({ todos: marked, files: edited, base: start.base })
   const sprint = result.todos.find((todo) => todo.id === 'd')!
   assert.deepEqual([sprint.text, sprint.ref, sprint.color], ['Plan the sprint', 'WRK-3', 'aqua'])
-  assert.deepEqual(sprint.agent?.report, report)
-  // A color taken out of the note is taken off the card; a malformed one is not read.
-  const plain = run({ todos: marked, files: edit(start.writes, 'Work.md', (text) => text.replace(' color:violet', ' color:red')), base: start.base })
-  assert.equal(plain.todos.find((todo) => todo.id === 'd')!.color, undefined)
+  assert.deepEqual(sprint.botItem, marked[3].botItem)
+
+  // A status-only poll update does not rewrite the vault file needlessly.
+  const polled = marked.map((todo) =>
+    todo.id === 'd' ? { ...todo, botItem: { ...todo.botItem!, status: 'waiting' as const, syncedAt: 999 } } : todo
+  )
+  assert.deepEqual(run({ todos: polled, files: start.writes, base: start.base }).writes, [])
+
+  // Read back on a fresh machine: botName, itemNumber and uid come back intact.
+  const fresh = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: null })
+  assert.deepEqual(fresh.todos.find((todo) => todo.id === 'd')?.botItem, { botName: '小星', itemNumber: 42, uid: 'u-42' })
+
+  // Removing the item token in Obsidian unbinds it; malformed color is dropped.
+  const unbound = run({
+    todos: marked,
+    files: edit(start.writes, 'Work.md', (text) => text.replace(' color:violet item:小星#42 uid:u-42', ' color:red')),
+    base: start.base
+  })
+  assert.equal(unbound.todos.find((todo) => todo.id === 'd')!.color, undefined)
+  assert.equal(unbound.todos.find((todo) => todo.id === 'd')!.botItem, undefined)
+})
+
+test('bot names with spaces, #, % and plain ASCII/Chinese names round-trip intact through syncVault', () => {
+  const cases: { id: string; text: string; botName: string; itemNumber: number; uid: string; expectedToken: string }[] = [
+    { id: 'b1', text: 'Spaced bot', botName: 'My Bot', itemNumber: 1, uid: 'u-1', expectedToken: 'item:My%20Bot#1' },
+    { id: 'b2', text: 'Multi space bot', botName: '  My   Bot  ', itemNumber: 2, uid: 'u-2', expectedToken: 'item:%20%20My%20%20%20Bot%20%20#2' },
+    { id: 'b3', text: 'Special chars bot', botName: 'Bot#1 50%', itemNumber: 3, uid: 'u-3', expectedToken: 'item:Bot%231%2050%25#3' },
+    { id: 'b4', text: 'Literal percent bot', botName: 'a%20b', itemNumber: 4, uid: 'u-4', expectedToken: 'item:a%2520b#4' },
+    { id: 'b5', text: 'ASCII bot', botName: 'CEO', itemNumber: 5, uid: 'u-5', expectedToken: 'item:CEO#5' },
+    { id: 'b6', text: 'Chinese bot', botName: '小星', itemNumber: 6, uid: 'u-6', expectedToken: 'item:小星#6' }
+  ]
+  const boundTodos: Todo[] = cases.map((c, index) => ({
+    id: c.id,
+    text: c.text,
+    done: false,
+    createdAt: index + 1,
+    botItem: { botName: c.botName, itemNumber: c.itemNumber, uid: c.uid, status: 'in_progress', title: `Title ${c.itemNumber}` }
+  }))
+
+  const start = run({ todos: boundTodos, lists: [{ id: 'default', title: 'Home' }] })
+  const note = start.writes.find((file) => file.name === 'Home.md')!
+  for (const c of cases) {
+    assert.ok(note.text.includes(` ${c.expectedToken} uid:${c.uid}%%`), `expected ${c.expectedToken} in:\n${note.text}`)
+  }
+  // Plain ASCII and Chinese names stay human-readable without unnecessary percent-escaping.
+  assert.ok(!note.text.includes('%E5%B0%8F'))
+
+  // Next sync with unchanged files is a no-op.
+  const again = run({ todos: boundTodos, lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: start.base })
+  assert.deepEqual(again.writes, [])
+  assert.deepEqual(again.todos, boundTodos)
+
+  // Read back on a fresh machine: every botName, itemNumber and uid matches verbatim.
+  const fresh = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: null })
+  for (const c of cases) {
+    assert.deepEqual(fresh.todos.find((todo) => todo.id === c.id)?.botItem, {
+      botName: c.botName,
+      itemNumber: c.itemNumber,
+      uid: c.uid
+    })
+  }
+
+  // Editing text in Obsidian preserves local botItem snapshot (identity still matches).
+  const edited = edit(start.writes, 'Home.md', (text) => text.replace('Spaced bot', 'Spaced bot edited'))
+  const afterEdit = run({ todos: boundTodos, lists: [{ id: 'default', title: 'Home' }], files: edited, base: start.base })
+  const b1 = afterEdit.todos.find((todo) => todo.id === 'b1')!
+  assert.equal(b1.text, 'Spaced bot edited')
+  assert.deepEqual(b1.botItem, boundTodos[0].botItem)
+})
+
+test('bot item parsing keeps unescaped tokens backward-compatible and falls back safely on malformed percent escapes', () => {
+  const rawNote: VaultFile = {
+    name: 'Home.md',
+    text: [
+      '---',
+      'simple-todo-list: default',
+      '---',
+      '',
+      '- [ ] Legacy English %%id:l1 created:1 item:CEO#276 uid:u-276%%',
+      '- [ ] Legacy Chinese %%id:l2 created:2 item:小星#42 uid:u-42%%',
+      '- [ ] Trailing percent %%id:m1 created:3 item:100%#7%%',
+      '- [ ] Invalid hex %%id:m2 created:4 item:bad%ZZ#8%%',
+      '- [ ] Invalid UTF-8 %%id:m3 created:5 item:%E0%A4%A#9%%',
+      '- [ ] Ask about %%50% off%% later',
+      ''
+    ].join('\n')
+  }
+
+  const synced = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: [rawNote], base: null })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'l1')?.botItem, { botName: 'CEO', itemNumber: 276, uid: 'u-276' })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'l2')?.botItem, { botName: '小星', itemNumber: 42, uid: 'u-42' })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'm1')?.botItem, { botName: '100%', itemNumber: 7 })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'm2')?.botItem, { botName: 'bad%ZZ', itemNumber: 8 })
+  assert.deepEqual(synced.todos.find((t) => t.id === 'm3')?.botItem, { botName: '%E0%A4%A', itemNumber: 9 })
+  assert.ok(synced.todos.some((t) => t.text === 'Ask about %%50% off%% later'))
+
+  // A bot name containing double-percent also round-trips without breaking the %%...%% comment delimiter.
+  const doublePct: Todo[] = [
+    { id: 'dp', text: 'Double percent', done: false, createdAt: 1, botItem: { botName: 'a%%b', itemNumber: 11 } }
+  ]
+  const start = run({ todos: doublePct, lists: [{ id: 'default', title: 'Home' }] })
+  assert.ok(start.writes[0].text.includes('item:a%25%25b#11%%'))
+  const fresh = run({ todos: [], lists: [{ id: 'default', title: 'Home' }], files: start.writes, base: null })
+  assert.deepEqual(fresh.todos.find((t) => t.id === 'dp')?.botItem, { botName: 'a%%b', itemNumber: 11 })
 })
 
 test('an address given on another machine comes with its to-do', () => {
@@ -209,6 +308,55 @@ test('a comment of the person\'s own, naming no to-do, stays part of the text', 
   assert.ok(result.todos.some((todo) => todo.text === 'Ask about %%the thing%% later'))
 })
 
+test('a body comment containing % and id: does not hijack metadata across two syncVault rounds', () => {
+  const pair: Todo[] = [
+    { id: 't1', text: 'Ask about %%50% id:t2%% later', done: false, createdAt: 1 },
+    { id: 't2', text: 'Keep second todo intact', done: false, createdAt: 2 }
+  ]
+  const oneList = [{ id: 'default', title: 'Home' }]
+
+  const round1 = run({ todos: pair, lists: oneList })
+  assert.deepEqual(round1.todos, pair)
+
+  const round2 = run({ todos: round1.todos, lists: oneList, files: round1.writes, base: round1.base })
+  assert.deepEqual(round2.writes, [])
+  assert.deepEqual(round2.deletes, [])
+  assert.deepEqual(round2.todos, pair)
+
+  const fresh = run({ todos: [], lists: oneList, files: round1.writes, base: null })
+  assert.deepEqual(fresh.todos, pair)
+
+  // A new line typed directly in Obsidian with free text + id: inside %%...%% stays plain text.
+  const typed = edit(round1.writes, 'Home.md', (text) => `${text}- [ ] Draft %%50% id:t2%% note\n`)
+  const withTyped = run({ todos: round1.todos, lists: oneList, files: typed, base: round1.base })
+  assert.deepEqual(withTyped.todos.slice(0, 2), pair)
+  assert.equal(withTyped.todos.length, 3)
+  assert.equal(withTyped.todos[2].text, 'Draft %%50% id:t2%% note')
+})
+
+test('a body comment containing %%id:t2%% keeps real trailing metadata and preserves the body comment', () => {
+  const pair: Todo[] = [
+    { id: 't1', text: 'Reference %%id:t2%% in body', done: false, createdAt: 1 },
+    { id: 't2', text: 'Second todo stays separate', done: false, createdAt: 2 }
+  ]
+  const oneList = [{ id: 'default', title: 'Home' }]
+
+  const round1 = run({ todos: pair, lists: oneList })
+  const round2 = run({ todos: round1.todos, lists: oneList, files: round1.writes, base: round1.base })
+  assert.deepEqual(round2.writes, [])
+  assert.deepEqual(round2.deletes, [])
+  assert.deepEqual(round2.todos, pair)
+
+  const parsed = parseNote(round1.writes[0].text)
+  assert.deepEqual(
+    parsed.items.map((item) => ({ id: item.meta.id, created: item.meta.created, first: item.first })),
+    [
+      { id: 't1', created: 1, first: 'Reference %%id:t2%% in body' },
+      { id: 't2', created: 2, first: 'Second todo stays separate' }
+    ]
+  )
+})
+
 test('a line typed in the vault is a new to-do, with its markers read', () => {
   const { files, base } = first()
   const typed = edit(files, 'Work.md', (text) => `${text}Call the bank !urgent #money due:tomorrow\n- [ ] Book flights\n`)
@@ -259,7 +407,7 @@ test('to-dos from another machine are added, and a project keeps its spaces', ()
   assert.equal(fix?.project, 'web-app')
   assert.equal(fix?.text, 'Fix login\n  details here')
   assert.equal(result.todos.find((todo) => todo.id === 'c')?.archivedAt, 5)
-  assert.equal(result.todos.find((todo) => todo.id === 'd')?.agent, undefined)
+  assert.deepEqual(result.todos.find((todo) => todo.id === 'd')?.botItem, { botName: 'CEO', itemNumber: 276, uid: 'uid-276' })
 
   const { files: again, base } = first()
   const edited = run({ files: edit(again, 'Home.md', (text) => text.replace('Fix login', 'Fix the login')), base })
@@ -281,7 +429,7 @@ test('lists: renamed in the plugin or the vault, removed in either, added in eit
   const removedThere = run({ files: files.filter((file) => file.name !== 'Work.md'), base })
   assert.deepEqual(removedThere.lists, [lists[0]])
   assert.deepEqual(removedThere.todos.map((todo) => [todo.id, todo.list]), [['a', undefined], ['b', undefined], ['c', undefined], ['d', undefined]])
-  assert.equal(removedThere.todos[3].agent?.terminalId, 't1')
+  assert.equal(removedThere.todos[3].botItem?.itemNumber, 276)
   assert.deepEqual(removedThere.moved, [{ title: 'Work', count: 1 }])
   assert.ok(removedThere.writes.some((file) => file.name === 'Home.md' && file.text.includes('- [ ] Plan sprint')))
 

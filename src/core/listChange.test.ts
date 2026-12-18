@@ -24,12 +24,12 @@ test('applied to the list as it stands, a change keeps what the worker stored me
   const seen = [todo('a', { text: 'Fix it' }), todo('b')]
   // The panel edits the text and ticks a box of "a", and takes "b" out...
   const change = diffTodos(seen, [todo('a', { text: 'Fix it now' })])
-  // ...while the worker had stored an agent's report on "a" and a new to-do from the inbox.
-  const report = { kind: 'done' as const, text: 'Fixed', at: 2 }
-  const stored = [todo('a', { text: 'Fix it', done: true, agent: { terminalId: 't', title: 'T', sentAt: 1, report } }), todo('b'), todo('inbox')]
+  // ...while the worker had stored a synced Bot Item status on "a" and a new to-do from the vault.
+  const botItem = { botName: 'CEO', itemNumber: 276, uid: 'u-276', status: 'done' as const, autoTicked: true }
+  const stored = [todo('a', { text: 'Fix it', done: true, botItem }), todo('b'), todo('vault')]
   assert.deepEqual(applyChange(stored, change), [
-    todo('a', { text: 'Fix it now', done: true, agent: { terminalId: 't', title: 'T', sentAt: 1, report } }),
-    todo('inbox')
+    todo('a', { text: 'Fix it now', done: true, botItem }),
+    todo('vault')
   ])
 })
 

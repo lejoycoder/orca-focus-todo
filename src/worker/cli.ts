@@ -8,8 +8,12 @@ import { join } from 'node:path'
 const TIMEOUT_MS = 20_000
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
+export interface OrcaCliOptions {
+  timeoutMs?: number
+}
+
 /** Runs `orca <args> --json` and resolves with its `result`, or rejects with its error message. */
-export type OrcaCli = (args: readonly string[]) => Promise<unknown>
+export type OrcaCli = (args: readonly string[], options?: OrcaCliOptions) => Promise<unknown>
 
 /** The CLI that ships inside the Orca app running this worker; `orca` on the PATH otherwise. */
 export function orcaCliPath(
@@ -28,7 +32,8 @@ export function orcaCliPath(
   }
   const app = /^(.*?\.app)\//.exec(execPath)?.[1]
   if (app) {
-    candidates.push(join(app, 'Contents', 'Resources', 'bin', 'orca'))
+    // macOS app bundle paths are always POSIX-separated, even when tested on Windows.
+    candidates.push(`${app}/Contents/Resources/bin/orca`)
   }
   return candidates.find((path) => exists(path)) ?? 'orca'
 }
@@ -67,13 +72,13 @@ export function parseCliOutput(stdout: string): unknown {
   return answer.result
 }
 
-export const runOrcaCli: OrcaCli = (args) =>
+export const runOrcaCli: OrcaCli = (args, options) =>
   new Promise((resolve, reject) => {
     // No shell: every argument reaches the CLI as written, whatever a task's text holds.
     execFile(
       orcaCliPath(),
       [...args, '--json'],
-      { timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, env: cliEnv() },
+      { timeout: options?.timeoutMs ?? TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, env: cliEnv() },
       (error, stdout) => {
         try {
           // A failing command still prints its JSON error; prefer that to the exit status.

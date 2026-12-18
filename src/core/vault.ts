@@ -88,6 +88,8 @@ interface Meta {
   done?: number
   archived?: number
   from?: string
+  item?: { botName: string; itemNumber: number }
+  uid?: string
 }
 
 export interface VaultItem {
@@ -116,32 +118,68 @@ export interface ParsedNote {
 const ITEM = /^[-*+]\s+(?:\[([ xX])\](?:\s+|$))?(.*)$/
 const HEADING = /^#{1,6}\s+(.*?)\s*#*\s*$/
 /** The hidden part, wherever it is in the line: after the text, or at its end as first written. */
-const META = /\s*%%((?:\s*[^\s%]+)*)\s*%%/
+const META = /\s*%%((?:[^%]|%(?!%))*)%%/g
 
-function parseMeta(text: string): Meta {
+/** Percent-encode only whitespace, `%` and `#` so plain ASCII and Unicode bot names stay readable. */
+function encodeBotName(name: string): string {
+  return name.replace(/[\s%#]/g, (ch) => encodeURIComponent(ch))
+}
+
+function decodeBotName(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+function parseMeta(text: string): Meta | null {
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return null
+  }
   const meta: Meta = {}
-  for (const token of text.trim().split(/\s+/)) {
+  for (const token of trimmed.split(/\s+/)) {
     // The address comes first, bare, so a reader sees it.
     if (REF.test(token)) {
       meta.ref = token
       continue
     }
-    const [key, ...rest] = token.split(':')
-    const value = rest.join(':')
+    const colon = token.indexOf(':')
+    if (colon <= 0) {
+      return null
+    }
+    const key = token.slice(0, colon)
+    const value = token.slice(colon + 1)
     if (!value) {
-      continue
+      return null
     }
     if (key === 'id' || key === 'from') {
       meta[key] = value
-    } else if (key === 'ref' && REF.test(value)) {
-      meta.ref = value
-    } else if (key === 'color' && isHue(value)) {
-      meta.color = value
+    } else if (key === 'ref') {
+      if (REF.test(value)) {
+        meta.ref = value
+      }
+    } else if (key === 'color') {
+      if (isHue(value)) {
+        meta.color = value
+      }
+    } else if (key === 'item') {
+      const match = /^([^#\s]+)#([1-9]\d*)$/.exec(value)
+      if (match) {
+        meta.item = { botName: decodeBotName(match[1]), itemNumber: Number(match[2]) }
+      }
+    } else if (key === 'uid') {
+      if (/^[^\s%]+$/.test(value)) {
+        meta.uid = value
+      }
     } else if (key === 'created' || key === 'done' || key === 'archived') {
       const time = Number(value)
       if (Number.isFinite(time)) {
         meta[key] = time
       }
+    } else {
+      return null
     }
   }
   return meta
@@ -185,11 +223,21 @@ export function parseNote(source: string): ParsedNote {
     if (!current) {
       return
     }
-    // A `%%…%%` that names no to-do is the person's own comment, and part of the text.
-    const found = META.exec(current.head)
-    const meta = found ? parseMeta(found[1]) : {}
-    const comment = found && (meta.id || meta.ref) ? found : null
-    const first = (comment ? `${current.head.slice(0, comment.index)} ${current.head.slice(comment.index + comment[0].length)}` : current.head)
+    // A `%%…%%` that names no to-do (or contains unknown free-text tokens) is the person's own comment.
+    // Scan from the end so a comment inside the task text cannot shadow the real metadata block.
+    const matches = [...current.head.matchAll(META)]
+    let comment: RegExpMatchArray | null = null
+    let meta: Meta = {}
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const candidate = parseMeta(matches[i][1])
+      if (candidate && (candidate.id || candidate.ref)) {
+        comment = matches[i]
+        meta = candidate
+        break
+      }
+    }
+    const commentIndex = comment?.index ?? -1
+    const first = (comment && commentIndex >= 0 ? `${current.head.slice(0, commentIndex)} ${current.head.slice(commentIndex + comment[0].length)}` : current.head)
       .replace(/\s+/g, ' ')
       .trim()
     const body = tidyBlock(current.body).replace(/^\n+/, '')
@@ -266,14 +314,17 @@ function fieldsOf(todo: Todo): string[] {
 /** One to-do as a list item: its first line, the hidden part and its fields, the rest indented under it. */
 export function renderItem(todo: Todo): string {
   const [first, ...rest] = todo.text.split('\n')
+  const safeBotName = todo.botItem ? encodeBotName(todo.botItem.botName) : ''
+  const safeUid = todo.botItem?.uid ? todo.botItem.uid.replace(/[\s%]+/g, '') : ''
   const meta = [
     todo.ref ?? '',
     `id:${todo.id}`,
     `created:${todo.createdAt}`,
     todo.doneAt !== undefined ? `done:${todo.doneAt}` : '',
     todo.archivedAt !== undefined ? `archived:${todo.archivedAt}` : '',
-    todo.origin === 'agent' ? 'from:agent' : '',
-    todo.color ? `color:${todo.color}` : ''
+    todo.color ? `color:${todo.color}` : '',
+    todo.botItem && safeBotName ? `item:${safeBotName}#${todo.botItem.itemNumber}` : '',
+    todo.botItem && safeBotName && safeUid ? `uid:${safeUid}` : ''
   ].filter(Boolean)
   const head = [`- [${todo.done ? 'x' : ' '}]`, first.trim(), `%%${meta.join(' ')}%%`, ...fieldsOf(todo)]
     .filter(Boolean)
@@ -321,9 +372,9 @@ function canon(todo: Todo): string {
     todo.doneAt ?? null,
     todo.archivedAt ?? null,
     listOf(todo),
-    todo.origin ?? null,
     todo.ref ?? null,
-    todo.color ?? null
+    todo.color ?? null,
+    todo.botItem ? [todo.botItem.botName, todo.botItem.itemNumber, todo.botItem.uid ?? null] : null
   ])
 }
 
@@ -403,9 +454,9 @@ function fromItem(item: VaultItem, id: string, list: string, previous: Todo | un
     doneAt: _doneAt,
     archivedAt: _archivedAt,
     list: _list,
-    origin: _origin,
     ref: _ref,
     color: _color,
+    botItem: _botItem,
     ...kept
   } = previous ?? ({} as Partial<Todo>)
   const fields = parseLine(item.first, today)
@@ -424,6 +475,18 @@ function fromItem(item: VaultItem, id: string, list: string, previous: Todo | un
   const archivedAt = item.archived ? (item.meta.archived ?? previous?.archivedAt ?? now) : undefined
   // The address is the note's, as another machine gave it; else the plugin's: it never changes.
   const ref = item.meta.ref ?? previous?.ref
+  // Restore bound Bot Item identity from note; keep local synced snapshot when identity matches.
+  const sameBinding =
+    item.meta.item &&
+    previous?.botItem &&
+    previous.botItem.botName === item.meta.item.botName &&
+    previous.botItem.itemNumber === item.meta.item.itemNumber &&
+    (!item.meta.uid || !previous.botItem.uid || previous.botItem.uid === item.meta.uid)
+  const botItem = item.meta.item
+    ? sameBinding
+      ? { ...previous.botItem!, ...(item.meta.uid ? { uid: item.meta.uid } : {}) }
+      : { botName: item.meta.item.botName, itemNumber: item.meta.item.itemNumber, ...(item.meta.uid ? { uid: item.meta.uid } : {}) }
+    : undefined
   return {
     ...kept,
     id,
@@ -438,8 +501,8 @@ function fromItem(item: VaultItem, id: string, list: string, previous: Todo | un
     ...(doneAt !== undefined ? { doneAt } : {}),
     ...(archivedAt !== undefined ? { archivedAt } : {}),
     ...(list !== DEFAULT_LIST ? { list } : {}),
-    ...(item.meta.from === 'agent' || previous?.origin === 'agent' ? { origin: 'agent' as const } : {}),
-    ...(item.meta.color ? { color: item.meta.color } : {})
+    ...(item.meta.color ? { color: item.meta.color } : {}),
+    ...(botItem ? { botItem } : {})
   }
 }
 

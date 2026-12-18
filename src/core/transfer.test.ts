@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { addDays, exportJson, exportMarkdown, importFile, inboxInstructions, parseChecklist, parseQuickLine } from './transfer.ts'
+import { addDays, exportJson, exportMarkdown, importFile, parseChecklist, parseQuickLine } from './transfer.ts'
 import type { Todo } from './types.ts'
 
 const TODAY = '2026-03-04'
@@ -54,10 +54,13 @@ test('reads plain lines when there is no list', () => {
 
 test('a backup comes back whole, once', () => {
   const backup = exportJson(todos, lists, 99)
-  assert.equal(JSON.parse(backup).format, 'simple-todo')
+  assert.equal(JSON.parse(backup).format, 'focus-todo')
   const fresh = importFile(backup, [], [lists[0]], 'default', newId, 100, TODAY)
   assert.deepEqual(fresh.todos, todos)
   assert.deepEqual(fresh.lists, [lists[1]])
+  // Legacy simple-todo backups also import cleanly.
+  const legacy = JSON.stringify({ ...JSON.parse(backup), format: 'simple-todo' })
+  assert.deepEqual(importFile(legacy, [], [lists[0]], 'default', newId, 100, TODAY).todos, todos)
   // Importing it again adds nothing.
   const again = importFile(backup, todos, lists, 'default', newId, 100, TODAY)
   assert.deepEqual(again, { todos: [], lists: [] })
@@ -76,8 +79,4 @@ test('a checklist is imported into the list being shown', () => {
   assert.deepEqual(newLists, [])
   // JSON that is not a backup is read as text, not trusted as data.
   assert.equal(importFile('{"todos":[{"id":"x","text":"y"}]}', [], lists, 'default', newId, 1, TODAY).todos.length, 1)
-})
-
-test('the agent instructions name the inbox file', () => {
-  assert.ok(inboxInstructions('/home/me/.simple-todo/inbox.md').includes('/home/me/.simple-todo/inbox.md'))
 })

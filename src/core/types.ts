@@ -5,48 +5,37 @@ import type { Hue } from './palette.ts'
 export const PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none'] as const
 export type Priority = (typeof PRIORITIES)[number]
 
-/** What an agent a task was sent to is doing. `gone` means its terminal no longer exists. */
-export const AGENT_STATES = ['working', 'blocked', 'waiting', 'done', 'gone'] as const
-export type AgentState = (typeof AGENT_STATES)[number]
+/** Status values of an Orca Bot Item, ordered by urgency for display. */
+export const BOT_ITEM_STATUSES = [
+  'needs_you',
+  'in_progress',
+  'waiting',
+  'planned',
+  'done',
+  'canceled'
+] as const
+export type BotItemStatus = (typeof BOT_ITEM_STATUSES)[number]
 
-/** How Orca says an agent's run ended, when it knows. */
-export const AGENT_OUTCOMES = ['success', 'failure', 'cancellation', 'superseded', 'interruption', 'unconfirmed'] as const
-export type AgentOutcome = (typeof AGENT_OUTCOMES)[number]
-
-/** What an agent said about a task it was sent: finished, or stuck until the person helps. */
-export const REPORT_KINDS = ['done', 'stuck'] as const
-export type ReportKind = (typeof REPORT_KINDS)[number]
-
-export interface AgentReport {
-  kind: ReportKind
-  /** The agent's one line: what it did, or what it needs. */
-  text: string
-  at: number
-}
-
-/** The agent a task was sent to, so its progress can be shown on the task. */
-export interface AgentLink {
-  terminalId: string
-  /** The paired Orca server that owns the terminal; absent for this Orca. */
-  environmentId?: string
-  /** What to call the agent: its terminal's title, or its kind for a new one. */
-  title: string
-  sentAt: number
-  /** Unknown until the worker has looked. */
-  state?: AgentState
-  /** Whether the agent has been seen working since the task was sent. An agent that was idle
-   *  when it got the task reads as `done` at first, which must not count as finishing it. */
-  started?: boolean
-  /** The agent's latest report on the task, through the inbox file. */
-  report?: AgentReport
-  /** The workspace it runs in, as `projects.list` names it, when known: to go back to it. */
-  workspaceId?: string
-  /** The agent's kind, such as `claude`, when known: to resume its session. */
-  agent?: string
-  /** The agent's session, once Orca has named it: to resume it after its terminal closed. */
-  sessionId?: string
-  /** How its last run ended, while it is stopped and Orca said. */
-  outcome?: AgentOutcome
+/** A Bot Item bound to a to-do: persistent identity plus the latest synced status snapshot. */
+export interface BotItemBinding {
+  /** Local bot name (e.g. `CEO`, `小星`, `Turtle`). */
+  botName: string
+  /** Numeric item number within the bot (e.g. `276`). */
+  itemNumber: number
+  /** Stable Orca item UID, when known. */
+  uid?: string
+  /** Latest synced item status. */
+  status?: BotItemStatus
+  /** Latest synced item title. */
+  title?: string
+  /** Short status context: question for `needs_you`, wait text for `waiting`, closeNote for `canceled`. */
+  summary?: string
+  /** Item's updatedAt timestamp (ms) from Orca. */
+  updatedAt?: number
+  /** When Focus Todo last synced this item (ms). */
+  syncedAt?: number
+  /** Set when Focus Todo auto-ticked this to-do upon the bound item reaching `done`. */
+  autoTicked?: boolean
 }
 
 export interface Todo {
@@ -71,9 +60,8 @@ export interface Todo {
   archivedAt?: number
   /** The list it belongs to; absent means the first list (`DEFAULT_LIST`). */
   list?: string
-  agent?: AgentLink
-  /** Set on a task an agent added through the inbox file. */
-  origin?: 'agent'
+  /** Bound Orca Bot Item and its latest synced state. */
+  botItem?: BotItemBinding
   /** The card's tint, picked by the person; absent is the panel's own card color. */
   color?: Hue
 }

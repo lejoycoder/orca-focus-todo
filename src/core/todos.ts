@@ -1,87 +1,27 @@
 // Pure functions over the task list, shared by the panel and the worker.
 import { isHue } from './palette.ts'
 import {
-  AGENT_OUTCOMES,
-  AGENT_STATES,
+  BOT_ITEM_STATUSES,
   DEFAULT_LIST,
   PRIORITIES,
-  REPORT_KINDS,
-  type AgentLink,
-  type AgentOutcome,
-  type AgentReport,
-  type AgentState,
+  type BotItemBinding,
+  type BotItemStatus,
   type Priority,
   type Todo
 } from './types.ts'
 
-const AGENT_STATE_LABELS: Record<AgentState, string> = {
-  working: 'working',
-  blocked: 'needs you',
-  waiting: 'needs you',
-  done: 'finished',
-  gone: 'closed'
+export const BOT_ITEM_STATUS_LABELS: Record<BotItemStatus, string> = {
+  needs_you: 'Needs you',
+  in_progress: 'In progress',
+  waiting: 'Waiting',
+  planned: 'Planned',
+  done: 'Done',
+  canceled: 'Canceled'
 }
 
-/** What a card says about an agent, and the tone it says it in. */
-export interface AgentStatus {
-  label: string
-  /** An agent state, or `review`, `failed` or `stopped`. */
-  tone: string
-}
-
-/**
- * What the card says about the agent a to-do was sent to, and the tone to say it in. The agent's
- * own report comes first. An agent that stopped without one is not taken at its word: the to-do
- * is left for the person to review. Null while there is nothing to say yet.
- */
-export function agentStatus(todo: Todo): AgentStatus | null {
-  const agent = todo.agent
-  if (!agent) {
-    return null
-  }
-  // A ticked to-do is no longer followed, so its agent's last state may be long out of date: only
-  // what the agent itself said about it still holds.
-  if (todo.done) {
-    return agent.report?.kind === 'done' ? { label: 'reported done', tone: 'done' } : null
-  }
-  // Stuck holds until the agent is at work again, after the person has answered it.
-  if (agent.report?.kind === 'stuck' && agent.state !== 'working') {
-    return { label: 'stuck', tone: 'blocked' }
-  }
-  if (agent.report?.kind === 'done') {
-    return { label: 'reported done', tone: 'done' }
-  }
-  if (!agent.state) {
-    return null
-  }
-  if (agent.state === 'done') {
-    // Idle when it got the to-do reads as done: only an agent seen at work has stopped since.
-    if (!agent.started) {
-      return null
-    }
-    // How the run ended, when Orca said: a failed or cut-short run is not one to review as done.
-    if (agent.outcome === 'failure') {
-      return { label: 'failed', tone: 'failed' }
-    }
-    if (agent.outcome === 'cancellation' || agent.outcome === 'interruption') {
-      return { label: 'stopped', tone: 'stopped' }
-    }
-    return { label: 'review', tone: 'review' }
-  }
-  // Orca says `blocked` or `waiting`, as the agent puts it; either way it waits on the person.
-  return { label: AGENT_STATE_LABELS[agent.state], tone: agent.state === 'waiting' ? 'blocked' : agent.state }
-}
-
-/** The tones of an agent that waits on the person: it asks, it is stuck, it failed, or it stopped without a word. */
-const NEEDS_YOU_TONES = ['blocked', 'failed', 'review']
-
-/** Whether an open to-do waits on the person because of its agent. */
+/** Whether an open to-do waits on the person because its bound Bot Item is `needs_you`. */
 export function needsYou(todo: Todo): boolean {
-  if (todo.done || todo.archivedAt !== undefined) {
-    return false
-  }
-  const status = agentStatus(todo)
-  return status !== null && NEEDS_YOU_TONES.includes(status.tone)
+  return !todo.done && todo.archivedAt === undefined && todo.botItem?.status === 'needs_you'
 }
 
 const MAX_TITLE_LENGTH = 60
@@ -106,43 +46,36 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 /** A to-do's address, such as `WEB-12`. */
 export const REF = /^([A-Z0-9]{1,4})-([1-9]\d{0,8})$/
 
-function parseReport(value: unknown): AgentReport | undefined {
+export function parseBotItem(value: unknown): BotItemBinding | undefined {
   if (!value || typeof value !== 'object') {
     return undefined
   }
-  const { kind, text, at } = value as Record<string, unknown>
-  if (!(REPORT_KINDS as readonly string[]).includes(kind as string)) {
+  const raw = value as Record<string, unknown>
+  const botName = typeof raw.botName === 'string' ? raw.botName.trim() : ''
+  const itemNumber = typeof raw.itemNumber === 'number' && Number.isInteger(raw.itemNumber) && raw.itemNumber > 0 ? raw.itemNumber : 0
+  if (!botName || !itemNumber) {
     return undefined
   }
+  const word = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+  const uid = word(raw.uid)
+  const status =
+    typeof raw.status === 'string' && (BOT_ITEM_STATUSES as readonly string[]).includes(raw.status)
+      ? (raw.status as BotItemStatus)
+      : undefined
+  const title = word(raw.title)
+  const summary = word(raw.summary)
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : undefined
+  const syncedAt = typeof raw.syncedAt === 'number' && Number.isFinite(raw.syncedAt) ? raw.syncedAt : undefined
   return {
-    kind: kind as AgentReport['kind'],
-    text: typeof text === 'string' ? text : '',
-    at: typeof at === 'number' ? at : 0
-  }
-}
-
-function parseAgent(value: unknown): AgentLink | undefined {
-  if (!value || typeof value !== 'object') {
-    return undefined
-  }
-  const { terminalId, environmentId, title, sentAt, state, started, report, workspaceId, agent, sessionId, outcome } =
-    value as Record<string, unknown>
-  const word = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
-  if (typeof terminalId !== 'string' || !terminalId) {
-    return undefined
-  }
-  return {
-    terminalId,
-    ...(typeof environmentId === 'string' && environmentId ? { environmentId } : {}),
-    title: typeof title === 'string' && title ? title : 'Agent',
-    sentAt: typeof sentAt === 'number' ? sentAt : 0,
-    ...((AGENT_STATES as readonly string[]).includes(state as string) ? { state: state as AgentState } : {}),
-    ...(started === true ? { started: true } : {}),
-    ...(parseReport(report) ? { report: parseReport(report) } : {}),
-    ...(word(workspaceId) ? { workspaceId: word(workspaceId) } : {}),
-    ...(word(agent) ? { agent: word(agent) } : {}),
-    ...(word(sessionId) ? { sessionId: word(sessionId) } : {}),
-    ...((AGENT_OUTCOMES as readonly string[]).includes(outcome as string) ? { outcome: outcome as AgentOutcome } : {})
+    botName,
+    itemNumber,
+    ...(uid ? { uid } : {}),
+    ...(status ? { status } : {}),
+    ...(title ? { title } : {}),
+    ...(summary ? { summary } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+    ...(syncedAt !== undefined ? { syncedAt } : {}),
+    ...(raw.autoTicked === true ? { autoTicked: true } : {})
   }
 }
 
@@ -175,11 +108,11 @@ export function parseTodos(stored: unknown): Todo[] {
       continue
     }
     const tags = Array.isArray(raw.tags) ? cleanTags(raw.tags) : []
-    const agent = parseAgent(raw.agent)
+    const botItem = parseBotItem(raw.botItem)
     todos.push({
       id: raw.id,
       ...(typeof raw.ref === 'string' && REF.test(raw.ref) ? { ref: raw.ref } : {}),
-      // An "@" mention feature, since removed, wrote `[@Title](agent:...)` into to-dos: read as `@Title`.
+      // An "@" mention feature from legacy simple-todo wrote `[@Title](agent:...)`: read as `@Title`.
       text: raw.text.replace(/\[@([^\]\n]+)\]\(agent:[^)\s]*\)/g, '@$1'),
       done: raw.done === true,
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
@@ -190,8 +123,7 @@ export function parseTodos(stored: unknown): Todo[] {
       ...(typeof raw.doneAt === 'number' ? { doneAt: raw.doneAt } : {}),
       ...(typeof raw.archivedAt === 'number' ? { archivedAt: raw.archivedAt } : {}),
       ...(typeof raw.list === 'string' && raw.list && raw.list !== DEFAULT_LIST ? { list: raw.list } : {}),
-      ...(agent ? { agent } : {}),
-      ...(raw.origin === 'agent' ? { origin: 'agent' as const } : {}),
+      ...(botItem ? { botItem } : {}),
       ...(isHue(raw.color) ? { color: raw.color } : {})
     })
   }
@@ -205,7 +137,14 @@ export function listOf(todo: Todo): string {
 /** Marks a task done or open again, keeping when it was finished. */
 export function withDone(todo: Todo, done: boolean, now: number): Todo {
   const { doneAt: _doneAt, ...rest } = todo
-  return done ? { ...rest, done: true, doneAt: now } : { ...rest, done: false }
+  if (done) {
+    return { ...rest, done: true, doneAt: now }
+  }
+  if (rest.botItem?.autoTicked) {
+    const { autoTicked: _autoTicked, ...botItem } = rest.botItem
+    return { ...rest, done: false, botItem }
+  }
+  return { ...rest, done: false }
 }
 
 // --- days ----------------------------------------------------------------------------------
@@ -354,7 +293,6 @@ export function statusBarOf(todos: readonly Todo[], today?: string): StatusBarSt
     visible: true,
     text: parts.join(', '),
     tone: urgent > 0 || overdue > 0 ? 'danger' : waiting.length > 0 ? 'warning' : 'neutral',
-    // An agent waiting on the person comes before anything else.
     tooltip: waiting.length > 0 ? `Needs you: ${titleOf(sortByPriority(waiting)[0])}` : `Next: ${titleOf(sortByPriority(open)[0])}`
   }
 }
@@ -371,7 +309,8 @@ export function summaryOf(todos: readonly Todo[]): string {
     const priority = priorityOf(todo)
     const flag = priority === 'none' ? '' : `[${PRIORITY_LABELS[priority]}] `
     const project = todo.project ? ` (${todo.project})` : ''
-    return `- ${flag}${titleOf(todo)}${project}`
+    const item = todo.botItem ? ` [${todo.botItem.botName} #${todo.botItem.itemNumber}]` : ''
+    return `- ${flag}${titleOf(todo)}${project}${item}`
   })
   if (open.length > SUMMARY_LIMIT) {
     lines.push(`...and ${open.length - SUMMARY_LIMIT} more`)

@@ -93,30 +93,36 @@ test('keeps a card color from the palette, and drops any other', () => {
   assert.deepEqual(parsed.map((t) => t.color), ['violet', undefined])
 })
 
-test('a to-do needs the person when its agent asks, is stuck, failed, or stopped without a report', () => {
-  const link = { terminalId: 't1', title: 'Fix', sentAt: 1, started: true }
+test('a to-do needs the person when its bound bot item is needs_you', () => {
+  const binding = { botName: 'CEO', itemNumber: 276, uid: 'uid-276', title: 'Focus Todo' }
   assert.equal(needsYou(todo('a')), false)
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'working' } })), false)
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'blocked' } })), true)
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'waiting' } })), true)
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'done' } })), true)
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'done', outcome: 'failure' } })), true)
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'done', report: { kind: 'stuck', text: 'key?', at: 1 } } })), true)
-  // Stopped by the person, finished with a report, ticked or put away: nothing to do.
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'done', outcome: 'interruption' } })), false)
-  assert.equal(needsYou(todo('a', { agent: { ...link, state: 'done', report: { kind: 'done', text: 'ok', at: 1 } } })), false)
-  assert.equal(needsYou(todo('a', { done: true, agent: { ...link, state: 'blocked' } })), false)
-  assert.equal(needsYou(todo('a', { archivedAt: 1, agent: { ...link, state: 'blocked' } })), false)
+  assert.equal(needsYou(todo('a', { botItem: { ...binding, status: 'in_progress' } })), false)
+  assert.equal(needsYou(todo('a', { botItem: { ...binding, status: 'waiting' } })), false)
+  assert.equal(needsYou(todo('a', { botItem: { ...binding, status: 'planned' } })), false)
+  assert.equal(needsYou(todo('a', { botItem: { ...binding, status: 'done' } })), false)
+  assert.equal(needsYou(todo('a', { botItem: { ...binding, status: 'canceled' } })), false)
+  assert.equal(needsYou(todo('a', { botItem: { ...binding, status: 'needs_you' } })), true)
+  // Done or archived to-dos never count as needing you.
+  assert.equal(needsYou(todo('a', { done: true, botItem: { ...binding, status: 'needs_you' } })), false)
+  assert.equal(needsYou(todo('a', { archivedAt: 1, botItem: { ...binding, status: 'needs_you' } })), false)
 
-  // The status bar counts them, in a warning tone, and names the first.
-  assert.deepEqual(statusBarOf([todo('a'), todo('b', { agent: { ...link, state: 'blocked' } })]), {
+  // The status bar counts needs_you bound items, in warning tone, and names the first.
+  assert.deepEqual(statusBarOf([todo('a'), todo('b', { botItem: { ...binding, status: 'needs_you' } })]), {
     visible: true,
     text: '2 to-dos, 1 needs you',
     tone: 'warning',
     tooltip: 'Needs you: Task b'
   })
-  const two = [todo('b', { agent: { ...link, state: 'blocked' } }), todo('c', { priority: 'urgent', agent: { ...link, state: 'done' } })]
-  assert.deepEqual(statusBarOf(two), { visible: true, text: '2 to-dos, 2 need you, 1 urgent', tone: 'danger', tooltip: 'Needs you: Task c' })
+  const two = [
+    todo('b', { botItem: { ...binding, status: 'needs_you' } }),
+    todo('c', { priority: 'urgent', botItem: { ...binding, itemNumber: 277, status: 'needs_you' } })
+  ]
+  assert.deepEqual(statusBarOf(two), {
+    visible: true,
+    text: '2 to-dos, 2 need you, 1 urgent',
+    tone: 'danger',
+    tooltip: 'Needs you: Task c'
+  })
 })
 
 test('summaryOf lists open tasks, most pressing first', () => {
@@ -129,7 +135,7 @@ test('summaryOf lists open tasks, most pressing first', () => {
   assert.ok(summaryOf(many).endsWith('...and 2 more'))
 })
 
-test('parseTodos keeps the newer fields when they are well formed', () => {
+test('parseTodos keeps the newer fields and valid botItem bindings', () => {
   const full = {
     id: 'a',
     text: 'A',
@@ -140,21 +146,37 @@ test('parseTodos keeps the newer fields when they are well formed', () => {
     doneAt: 9,
     archivedAt: 10,
     list: 'work',
-    agent: { terminalId: 't1', environmentId: 'env', title: 'Fix', sentAt: 5, state: 'working', started: true },
-    origin: 'agent'
+    botItem: {
+      botName: 'CEO',
+      itemNumber: 276,
+      uid: 'uid-276',
+      status: 'needs_you',
+      title: 'Focus Todo',
+      summary: 'Approve plan?',
+      updatedAt: 100,
+      syncedAt: 101,
+      autoTicked: true
+    }
   }
-  assert.deepEqual(parseTodos([full]), [
-    { ...full, tags: ['bug', 'two-words'] }
-  ])
+  assert.deepEqual(parseTodos([full]), [{ ...full, tags: ['bug', 'two-words'] }])
   assert.deepEqual(
-    parseTodos([{ id: 'b', text: 'B', due: 'soon', tags: [], list: 'default', agent: { title: 'x' }, origin: 'me', doneAt: 'x' }]),
+    parseTodos([
+      {
+        id: 'b',
+        text: 'B',
+        due: 'soon',
+        tags: [],
+        list: 'default',
+        botItem: { botName: '', itemNumber: 0 },
+        doneAt: 'x'
+      }
+    ]),
     [{ id: 'b', text: 'B', done: false, createdAt: 0 }]
   )
-  assert.deepEqual(parseTodos([{ id: 'c', text: 'C', agent: { terminalId: 't', state: 'odd' } }])[0].agent, {
-    terminalId: 't',
-    title: 'Agent',
-    sentAt: 0
-  })
+  assert.deepEqual(
+    parseTodos([{ id: 'c', text: 'C', botItem: { botName: '小星', itemNumber: 42, status: 'bogus' } }])[0].botItem,
+    { botName: '小星', itemNumber: 42 }
+  )
 })
 
 test('parseTodos reads a leftover agent mention as plain text', () => {
@@ -169,6 +191,12 @@ test('cleanTags and tagsOf tidy and collect tags', () => {
 test('withDone records and clears when a task was finished', () => {
   assert.deepEqual(withDone(todo('a'), true, 50), { ...todo('a'), done: true, doneAt: 50 })
   assert.deepEqual(withDone({ ...todo('a'), done: true, doneAt: 50 }, false, 60), todo('a'))
+  const autoDone = todo('x', {
+    done: true,
+    doneAt: 50,
+    botItem: { botName: 'CEO', itemNumber: 276, status: 'done', autoTicked: true }
+  })
+  assert.deepEqual(withDone(autoDone, false, 60).botItem, { botName: 'CEO', itemNumber: 276, status: 'done' })
   assert.equal(listOf(todo('a')), 'default')
   assert.equal(listOf(todo('a', { list: 'work' })), 'work')
 })

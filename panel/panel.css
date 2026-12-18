@@ -1233,7 +1233,9 @@ button.meta-item:hover {
 
 .section {
   flex: 1 1 100%;
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 10px;
   padding-top: 10px;
@@ -1646,6 +1648,296 @@ button.meta-item:hover {
 
 .report-stuck .icon {
   color: var(--high);
+}
+
+/* --- Bot Item binding card, badges & picker ------------------------------------------------ */
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.icon.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+.bot-item-card {
+  margin-top: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--subtle);
+  display: grid;
+  gap: 4px;
+}
+
+.bot-item-card.card-status-needs_you {
+  border-color: color-mix(in srgb, var(--high) 55%, var(--edge));
+  background: color-mix(in srgb, var(--high) 10%, var(--surface));
+}
+
+.bot-item-card.card-status-in_progress {
+  border-color: color-mix(in srgb, var(--medium) 40%, var(--edge));
+}
+
+.bot-item-card.card-status-done {
+  border-color: color-mix(in srgb, #30a46c 40%, var(--edge));
+}
+
+.bot-item-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.bot-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 15px;
+  background: var(--subtle-strong);
+  color: var(--dim);
+}
+
+.bot-badge.status-needs_you {
+  background: color-mix(in srgb, var(--high) 24%, transparent);
+  color: var(--high);
+}
+
+.bot-badge.status-in_progress {
+  background: color-mix(in srgb, var(--medium) 22%, transparent);
+  color: var(--medium);
+}
+
+.bot-badge.status-waiting {
+  background: color-mix(in srgb, #8e4ec6 22%, transparent);
+  color: #a371f7;
+}
+
+.bot-badge.status-planned {
+  background: var(--subtle-strong);
+  color: var(--dim);
+}
+
+.bot-badge.status-done {
+  background: color-mix(in srgb, #30a46c 22%, transparent);
+  color: #30a46c;
+}
+
+.bot-badge.status-canceled {
+  background: var(--subtle-strong);
+  color: var(--dim);
+  text-decoration: line-through;
+}
+
+.bot-ref {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  font:
+    11px/17px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  font-weight: 500;
+  color: var(--orca-foreground);
+  background: var(--orca-background);
+}
+
+.bot-ref:hover,
+.bot-ref:focus-visible {
+  border-color: var(--edge-strong);
+  background: var(--subtle-strong);
+}
+
+.bot-ref-plain {
+  flex: none;
+  font:
+    11px/17px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  font-weight: 500;
+  color: var(--orca-foreground);
+}
+
+.bot-title {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.bot-unbind {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--dim);
+  opacity: 0.45;
+}
+
+.bot-item-card:hover .bot-unbind,
+.bot-unbind:focus-visible {
+  opacity: 1;
+}
+
+.bot-unbind:hover {
+  background: var(--subtle-strong);
+  color: var(--urgent);
+}
+
+.bot-unbind .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.bot-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.bot-summary.summary-needs_you {
+  color: var(--orca-foreground);
+}
+
+.bot-summary.summary-done {
+  color: #30a46c;
+}
+
+.bot-summary .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+}
+
+/* Bot Item binding picker */
+.bind-section {
+  gap: 6px;
+  min-width: 0;
+}
+
+.bind-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bind-bots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bot-pill {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--dim);
+  background: var(--orca-background);
+}
+
+.bot-pill:hover {
+  color: var(--orca-foreground);
+  background: var(--subtle-strong);
+}
+
+.bot-pill.active {
+  border-color: var(--orca-ring);
+  background: var(--subtle-strong);
+  color: var(--orca-foreground);
+  font-weight: 500;
+}
+
+.bind-search {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.bind-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+  max-height: 210px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.bind-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 12px;
+}
+
+.bind-option:hover {
+  background: var(--subtle-strong);
+}
+
+.bind-option.selected {
+  background: color-mix(in srgb, var(--orca-ring) 16%, transparent);
+}
+
+.bind-num {
+  flex: none;
+  font:
+    11px/16px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  color: var(--orca-foreground);
+}
+
+.bind-title {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.bind-empty {
+  padding: 6px 2px;
+  font-size: 12px;
+}
+
+.bind-closed-toggle {
+  justify-self: start;
+}
+
+.form-bot-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.tiny-btn {
+  width: 20px;
+  height: 20px;
+}
+
+.tiny-btn .icon {
+  width: 12px;
+  height: 12px;
 }
 
 /* --- long to-dos, archived ones, undo ------------------------------------------------------- */

@@ -1,0 +1,182 @@
+import { assert, test } from 'orca/testing'
+import type { Todo } from '../core/types.ts'
+import type { OrcaCli } from './cli.ts'
+import { applyBotItems, fetchBotItems, parseBotItem, parseLocalBots, type BotItemInfo } from './botItems.ts'
+
+const todo = (id: string, extra: Partial<Todo> = {}): Todo => ({
+  id,
+  text: `Task ${id}`,
+  done: false,
+  createdAt: 1,
+  ...extra
+})
+
+test('parseLocalBots keeps local bots and skips remote paired-server bots', () => {
+  const bots = parseLocalBots({
+    bots: [
+      { id: 'b1', name: 'CEO', agent: 'antigravity', paused: false },
+      { id: 'b2', name: '小星', agent: 'antigravity', paused: true },
+      { id: 'b3', name: '副机管家', agent: 'pi', paused: false, server: { name: 'office-laptop', on: 'office-laptop' } },
+      { id: 'b4', name: '', agent: 'claude' },
+      null
+    ]
+  })
+  assert.deepEqual(bots, [
+    { id: 'b1', name: 'CEO', agent: 'antigravity', paused: false },
+    { id: 'b2', name: '小星', agent: 'antigravity', paused: true }
+  ])
+})
+
+test('parseBotItem extracts status and context summary for needs_you, waiting and canceled', () => {
+  const waiting = parseBotItem({
+    uid: 'u-75',
+    number: 75,
+    owner: { botId: 'b1', name: 'CEO' },
+    title: '每日复盘',
+    status: 'waiting',
+    wait: { text: '等明晚 23:30 定时任务运行', at: 100 },
+    chat: { id: 'c1', title: 'Daily' },
+    updatedAt: 200
+  })
+  assert.deepEqual(waiting, {
+    uid: 'u-75',
+    number: 75,
+    botId: 'b1',
+    botName: 'CEO',
+    title: '每日复盘',
+    status: 'waiting',
+    summary: '等明晚 23:30 定时任务运行',
+    chatTitle: 'Daily',
+    updatedAt: 200
+  })
+
+  const needsYouObj = parseBotItem(
+    {
+      uid: 'u-99',
+      number: 99,
+      title: 'Deploy release',
+      status: 'needs_you',
+      question: { questions: [{ prompt: '批准立即发布?' }] },
+      updatedAt: 300
+    },
+    'Turtle'
+  )
+  assert.equal(needsYouObj?.botName, 'Turtle')
+  assert.equal(needsYouObj?.summary, '批准立即发布?')
+
+  const canceled = parseBotItem({
+    uid: 'u-211',
+    number: 211,
+    owner: { name: 'CEO' },
+    title: 'Old MVP',
+    status: 'canceled',
+    closeNote: 'Owner 已决定不再使用该插件。',
+    updatedAt: 400,
+    closedAt: 400
+  })
+  assert.equal(canceled?.summary, 'Owner 已决定不再使用该插件。')
+  assert.equal(canceled?.closedAt, 400)
+
+  // Malformed items are dropped.
+  assert.equal(parseBotItem({ uid: 'u', number: 0, title: 'x', status: 'planned' }), null)
+  assert.equal(parseBotItem({ uid: 'u', number: 1, title: 'x', status: 'bogus' }), null)
+})
+
+test('fetchBotItems skips remote bots, isolates single-bot failures, and falls back to item show for older bound items', async () => {
+  const calls: string[][] = []
+  const logs: string[] = []
+  const cli: OrcaCli = async (args) => {
+    calls.push([...args])
+    if (args[0] === 'bot' && args[1] === 'list') {
+      return {
+        bots: [
+          { id: 'b1', name: 'CEO', agent: 'antigravity', paused: false },
+          { id: 'b2', name: 'BrokenBot', agent: 'claude', paused: false },
+          { id: 'b3', name: '副机管家', agent: 'pi', paused: false, server: { name: 'office-laptop' } }
+        ]
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
+      const bot = args[args.indexOf('--bot') + 1]
+      if (bot === 'BrokenBot') {
+        throw new Error('bot timed out')
+      }
+      return {
+        botId: 'b1',
+        botName: 'CEO',
+        items: [
+          { uid: 'u-276', number: 276, owner: { name: 'CEO' }, title: 'Focus Todo', status: 'in_progress', updatedAt: 200 },
+          { uid: 'u-280', number: 280, owner: { name: 'CEO' }, title: 'Approve PR', status: 'needs_you', question: 'Ready?', updatedAt: 100 }
+        ]
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'show') {
+      if (args[3] === 'u-old') {
+        return {
+          item: { uid: 'u-old', number: 12, owner: { name: 'CEO' }, title: 'Old task', status: 'done', updatedAt: 50, closedAt: 50 }
+        }
+      }
+      throw new Error('not found')
+    }
+    return {}
+  }
+
+  const bound = [
+    todo('t1', { botItem: { botName: 'CEO', itemNumber: 12, uid: 'u-old', status: 'in_progress' } }),
+    todo('t2', { botItem: { botName: 'CEO', itemNumber: 999, uid: 'u-missing', status: 'planned' } })
+  ]
+
+  const result = await fetchBotItems(cli, bound, (msg) => logs.push(msg))
+  assert.deepEqual(result.bots.map((b) => b.name), ['CEO', 'BrokenBot'])
+  // Remote bot was never queried.
+  assert.ok(!calls.some((args) => args.includes('副机管家')))
+  // BrokenBot failure was logged without breaking CEO items or fallback show.
+  assert.ok(logs.some((msg) => msg.includes('BrokenBot') && msg.includes('bot timed out')))
+  // Sorted with needs_you first, then in_progress, then done.
+  assert.deepEqual(result.items.map((item) => item.number), [280, 276, 12])
+  assert.ok(calls.some((args) => args[0] === 'bot' && args[1] === 'item' && args[2] === 'show' && args[3] === 'u-old'))
+})
+
+test('applyBotItems updates status, flags first transition to needs_you, and honours autoTickOnItemDone', () => {
+  const catalog: BotItemInfo[] = [
+    { uid: 'u-1', number: 1, botName: 'CEO', title: 'Need input', status: 'needs_you', summary: 'Pick option A or B?', updatedAt: 10 },
+    { uid: 'u-2', number: 2, botName: 'CEO', title: 'Already asking', status: 'needs_you', summary: 'Still waiting', updatedAt: 11 },
+    { uid: 'u-3', number: 3, botName: '小星', title: 'Ship build', status: 'done', updatedAt: 12 }
+  ]
+
+  const list: Todo[] = [
+    todo('a', { botItem: { botName: 'CEO', itemNumber: 1, uid: 'u-1', status: 'in_progress', title: 'Need input' } }),
+    todo('b', { botItem: { botName: 'CEO', itemNumber: 2, uid: 'u-2', status: 'needs_you', title: 'Already asking', summary: 'Still waiting', updatedAt: 11 } }),
+    todo('c', { botItem: { botName: '小星', itemNumber: 3, uid: 'u-3', status: 'in_progress', title: 'Ship build' } }),
+    todo('d', { done: false })
+  ]
+
+  // With autoTickOnItemDone ON: item #3 auto-ticks the to-do and marks autoTicked.
+  const on = applyBotItems(list, catalog, { autoTickOnItemDone: true, now: 500 })
+  assert.deepEqual(on.becameNeedsYou.map((t) => t.id), ['a'])
+  assert.deepEqual(on.autoTicked.map((t) => t.id), ['c'])
+  assert.equal(on.todos[0].botItem?.status, 'needs_you')
+  assert.equal(on.todos[0].botItem?.summary, 'Pick option A or B?')
+  assert.equal(on.todos[2].done, true)
+  assert.equal(on.todos[2].doneAt, 500)
+  assert.equal(on.todos[2].botItem?.autoTicked, true)
+
+  // A second poll with unchanged catalog returns the exact same array and no duplicate notifications.
+  const repeat = applyBotItems(on.todos, catalog, { autoTickOnItemDone: true, now: 600 })
+  assert.equal(repeat.todos, on.todos)
+  assert.deepEqual(repeat.becameNeedsYou, [])
+  assert.deepEqual(repeat.autoTicked, [])
+
+  // With autoTickOnItemDone OFF: item #3 updates badge to done without ticking the to-do.
+  const off = applyBotItems(list, catalog, { autoTickOnItemDone: false, now: 500 })
+  assert.equal(off.todos[2].done, false)
+  assert.equal(off.todos[2].botItem?.status, 'done')
+  assert.equal(off.todos[2].botItem?.autoTicked, undefined)
+  assert.deepEqual(off.autoTicked, [])
+
+  // Manually reopening a to-do whose bound item was ALREADY done does not auto-tick it again.
+  const reopened = [todo('c', { done: false, botItem: { botName: '小星', itemNumber: 3, uid: 'u-3', status: 'done', title: 'Ship build', updatedAt: 12 } })]
+  const afterReopen = applyBotItems(reopened, catalog, { autoTickOnItemDone: true, now: 700 })
+  assert.equal(afterReopen.todos[0].done, false)
+  assert.deepEqual(afterReopen.autoTicked, [])
+})
