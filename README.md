@@ -12,8 +12,12 @@ A clean, global personal to-do sidebar plugin for [Orca](https://github.com/orca
   - Bind any to-do (from its card or inside the New / Edit form) to a local Orca Bot Item, with one-click bot filter pills and instant search by `#number`, `item:<number>`, or title.
   - Background polling every 20 seconds (plus refresh on panel open and a manual refresh button in the header) keeps status badges (`Needs you`, `In progress`, `Waiting`, `Planned`, `Done`, `Canceled`), item titles, and status summaries (questions, wait reasons, close notes) up to date.
   - Remote paired-machine bots (entries carrying a `server` field) are skipped by default and single-bot failures are isolated so an offline peer never stalls polling.
-  - Click any `Bot #number` pill to copy `item:<number>` to your clipboard.
-  - **Needs you pinning & status bar**: Open to-dos whose bound Bot Item is `needs_you` automatically pin to the top `Needs you` section, appear in Orca's status bar count, and send a one-time desktop notification on first transition.
+  - Click any `Bot #number` pill to jump directly to that Bot Item's Orca chat tab (or fall back to the Bot's Home workspace if the item has no active chat).
+  - **Needs you pinning & persistent status bar toggle**: Open to-dos whose bound Bot Item is `needs_you` automatically pin to the top `Needs you` section and send a one-time desktop notification on first transition. The status bar item stays visible even at `0` open to-dos and clicks directly toggle the Focus Todo panel open or closed.
+  - **Quick Toggle & New To-do shortcuts (with full-page fallback)**:
+    - `Mod+Alt+Period` (`focus-todo.toggle`): Opens or collapses the Focus Todo sidebar panel without opening the composer.
+    - `Mod+Alt+Shift+Period` (`focus-todo.quickAdd`): Opens the Focus Todo panel and focuses the New To-do form.
+    - Keeps panel DOM alive across tab switches (`whenHidden: "keep"`) and automatically falls back to your configured `fallbackWorkspace`, last focused workspace, or first local Bot Home folder when triggered from full-page views (such as Activity or Automations) with no active workspace.
   - **Auto-tick on Done**: Controlled by `autoTickOnItemDone` (enabled by default; also toggleable from the list menu). When enabled, bound Bot Items transitioning to `done` automatically tick their to-do and show a sync hint; when disabled, only the status badge updates.
 - **Bidirectional Obsidian Vault Sync**:
   - Point `vaultFolder` to a dedicated folder in your Obsidian vault (one Markdown note per list, compatible with the Obsidian Tasks plugin).
@@ -36,13 +40,14 @@ A clean, global personal to-do sidebar plugin for [Orca](https://github.com/orca
    orca plugin list
    orca plugin logs local.orca-focus-todo
    ```
-4. Open the **Focus Todo** panel in Orca's right sidebar (or press `Mod+Alt+Period` for quick add).
+4. Open the **Focus Todo** panel via the bottom-right status bar button or press `Mod+Alt+Period` to toggle the panel (`Mod+Alt+Shift+Period` to jump straight to New To-do).
 
 ## Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `autoTickOnItemDone` | `true` | Automatically tick a to-do when its bound Bot Item transitions to `Done`. |
+| `fallbackWorkspace` | `""` | Workspace or Bot name (or folder path/basename, e.g. `Shirley` or `~/.orca/bots/shirley`) to open when toggling Focus Todo from a full-page view with no active workspace. Leave empty to use the last focused workspace, or the first local Bot Home folder. |
 | `vaultFolder` | `""` | Dedicated Obsidian vault folder for bidirectional Markdown sync. Leave empty for local-only storage. |
 | `archiveAfterDays` | `14` | Automatically archive done to-dos after this many days (`0` disables auto-archive). |
 | `dueReminders` | `true` | Show desktop notifications when to-dos become due or overdue. |

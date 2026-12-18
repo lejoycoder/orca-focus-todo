@@ -74,14 +74,20 @@ test('shows open tasks in the status bar and follows the stored list', async () 
     visible: true,
     text: '1 to-do, 1 urgent',
     tone: 'danger',
-    tooltip: 'Next: Write docs'
+    tooltip: 'Next: Write docs — click to toggle Focus Todo'
   })
 
   const stored = atom<unknown>('todos', [], { persist: 'storage' })
   const panel = await mount(() => h(Button, { onPress: () => update(stored, () => []) }, 'Clear'), { host })
   await panel.press({ text: 'Clear' })
   await settle()
-  assert.deepEqual(lastBar(host), { id: 'open', visible: false })
+  assert.deepEqual(lastBar(host), {
+    id: 'open',
+    visible: true,
+    text: '0',
+    tone: 'neutral',
+    tooltip: 'Focus Todo — 0 open (click to toggle)'
+  })
   assert.deepEqual(worker.refusals, [])
   await panel.unmount()
   await worker.deactivate()
@@ -127,6 +133,253 @@ test('the quick-add command opens the Focus Todo panel and tells it to show the 
   assert.deepEqual(cliCalls.at(-1), ['plugin', 'open', 'local.orca-focus-todo', '--panel=focus-todo'])
   assert.deepEqual(await worker.request('compose.take'), { pending: true })
   assert.deepEqual(await worker.request('compose.take'), { pending: false })
+  await worker.deactivate()
+})
+
+test('focus-todo.toggle collapses the right sidebar when visible and opens the panel without composing when hidden', async () => {
+  const calls: string[][] = []
+  const toggleCli: OrcaCli = async (args) => {
+    calls.push([...args])
+    return args[0] === 'plugin' && args[1] === 'list'
+      ? { plugins: [{ pluginKey: 'local.orca-focus-todo', isDev: true }] }
+      : {}
+  }
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'web', terminals: [] },
+      'commands.run': { ran: true }
+    }
+  })
+  const worker = await mountWorker(createWorker(toggleCli, quiet), { host })
+
+  // Initially no panel is visible -> toggle opens the panel without triggering compose.
+  assert.equal(await worker.command('focus-todo.toggle'), '')
+  assert.deepEqual(calls.at(-1), ['plugin', 'open', 'local.orca-focus-todo', '--panel=focus-todo'])
+  assert.deepEqual(worker.posts, [])
+  assert.deepEqual(await worker.request('compose.take'), { pending: false })
+  assert.deepEqual(host.callsOf('commands.run'), [])
+
+  // Panel reports visible -> toggle collapses the right sidebar.
+  assert.deepEqual(await worker.request('panel.visibility', { visible: true }), { ok: true })
+  assert.equal(await worker.command('focus-todo.toggle'), '')
+  assert.deepEqual(host.callsOf('commands.run'), [{ action: 'sidebar.right.toggle' }])
+
+  // Local visibility state was cleared by collapsing, so toggling again opens the panel.
+  assert.equal(await worker.command('focus-todo.toggle'), '')
+  assert.equal(calls.filter((c) => c[0] === 'plugin' && c[1] === 'open').length, 2)
+
+  // Panel reports visible then hidden -> toggle opens instead of collapsing.
+  await worker.request('panel.visibility', { visible: true })
+  await worker.request('panel.visibility', { visible: false })
+  assert.equal(await worker.command('focus-todo.toggle'), '')
+  assert.equal(host.callsOf('commands.run').length, 1)
+  assert.equal(calls.filter((c) => c[0] === 'plugin' && c[1] === 'open').length, 3)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('toggle and quickAdd recover from no_workspace using fallbackWorkspace, last focused workspace, or bot home', async () => {
+  const allWorkspaces = [
+    { id: 'w-web', kind: 'worktree', name: 'web', project: 'web', path: 'D:\\Codes\\web', branch: 'main', hostId: 'local' },
+    { id: 'b-ceo', kind: 'folder', name: 'CEO', project: null, path: 'C:\\Users\\me\\.orca\\bots\\one', branch: null, hostId: null },
+    { id: 'b-shirley', kind: 'folder', name: 'shirley-home', project: null, path: 'C:\\Users\\me\\.orca\\bots\\shirley', branch: null, hostId: 'local' }
+  ]
+
+  // Case 1: explicit fallbackWorkspace setting wins over remembered workspace, even if panel was still marked visible before entering full-page view.
+  let openAttempts = 0
+  const retryCli: OrcaCli = async (args) => {
+    if (args[0] === 'plugin' && args[1] === 'list') {
+      return { plugins: [{ pluginKey: 'local.orca-focus-todo', isDev: true }] }
+    }
+    if (args[0] === 'bot' && args[1] === 'list') {
+      return { bots: [{ id: 'bot-s', name: 'Shirley' }, { id: 'bot-c', name: 'CEO' }] }
+    }
+    if (args[0] === 'plugin' && args[1] === 'open') {
+      openAttempts++
+      if (openAttempts === 1) {
+        throw Object.assign(new Error('No workspace is open.'), { code: 'no_workspace' })
+      }
+      return { opened: true }
+    }
+    return {}
+  }
+  const host1 = mockHost({
+    settings: { fallbackWorkspace: 'Shirley' },
+    results: {
+      'workspace.readContext': null,
+      'workspace.list': { workspaces: allWorkspaces, truncated: false },
+      'workspace.open': { opened: true },
+      'commands.run': { ran: true }
+    }
+  })
+  const worker1 = await mountWorker(createWorker(retryCli, quiet), { host: host1 })
+  await worker1.request('panel.visibility', { visible: true })
+  await worker1.emit('workspace.changed', { context: { workspaceId: 'w-web', branch: 'main', displayName: 'web', terminals: [] } })
+  await worker1.emit('workspace.changed', { context: null })
+  assert.equal(await worker1.command('focus-todo.toggle'), '')
+  // Did NOT try to collapse sidebar while in full-page no-workspace state.
+  assert.deepEqual(host1.callsOf('commands.run'), [])
+  assert.deepEqual(host1.callsOf('workspace.open'), [{ workspaceId: 'b-shirley' }])
+  assert.equal(openAttempts, 2)
+  assert.deepEqual(worker1.refusals, [])
+  await worker1.deactivate()
+
+  // Case 2: empty fallbackWorkspace uses last remembered workspace from workspace.changed (also works for quickAdd).
+  openAttempts = 0
+  const host2 = mockHost({
+    settings: { fallbackWorkspace: '' },
+    results: {
+      'workspace.readContext': { workspaceId: 'w-web', branch: 'main', displayName: 'web', terminals: [] },
+      'workspace.list': { workspaces: allWorkspaces, truncated: false },
+      'workspace.open': { opened: true }
+    }
+  })
+  const worker2 = await mountWorker(createWorker(retryCli, quiet), { host: host2 })
+  await settle()
+  await worker2.emit('workspace.changed', { context: null })
+  assert.equal(await worker2.command('focus-todo.quickAdd'), '')
+  assert.deepEqual(host2.callsOf('workspace.open'), [{ workspaceId: 'w-web' }])
+  assert.deepEqual(await worker2.request('compose.take'), { pending: true })
+  assert.equal(openAttempts, 2)
+  await worker2.deactivate()
+
+  // Case 3: no workspaces at all returns a friendly message instead of throwing.
+  const alwaysNoWorkspace: OrcaCli = async (args) => {
+    if (args[0] === 'plugin' && args[1] === 'list') {
+      return { plugins: [{ pluginKey: 'local.orca-focus-todo', isDev: true }] }
+    }
+    if (args[0] === 'plugin' && args[1] === 'open') {
+      throw Object.assign(new Error('No workspace is open.'), { code: 'no_workspace' })
+    }
+    return {}
+  }
+  const host3 = mockHost({
+    results: {
+      'workspace.readContext': null,
+      'workspace.list': { workspaces: [], truncated: false }
+    }
+  })
+  const worker3 = await mountWorker(createWorker(alwaysNoWorkspace, quiet), { host: host3 })
+  const message = await worker3.command('focus-todo.toggle')
+  assert.equal(typeof message, 'string')
+  assert.match(message as string, /workspace/i)
+  await worker3.deactivate()
+})
+
+test('botItems.open jumps directly via chatId, resolves missing chatId via cache or item show, and falls back to Bot Home workspace', async () => {
+  const calls: string[][] = []
+  let failChatOpen = false
+  let showChatId: string | null = 'chat-276'
+  const jumpCli: OrcaCli = async (args) => {
+    calls.push([...args])
+    if (args[0] === 'bot' && args[1] === 'list') {
+      return { bots: [{ id: 'b-ceo', name: 'CEO' }] }
+    }
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
+      return {
+        botId: 'b-ceo',
+        botName: 'CEO',
+        items: [
+          {
+            uid: 'u-cached',
+            number: 100,
+            owner: { botId: 'b-ceo', name: 'CEO' },
+            title: 'Cached item',
+            status: 'in_progress',
+            chat: { id: 'chat-cached', title: 'Home' },
+            updatedAt: 10
+          }
+        ]
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'show') {
+      return {
+        item: {
+          uid: 'u-276',
+          number: 276,
+          owner: { botId: 'b-ceo', name: 'CEO' },
+          title: 'Focus Todo',
+          status: 'in_progress',
+          chat: showChatId ? { id: showChatId, title: 'Task chat' } : null,
+          updatedAt: 20
+        }
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats' && args[2] === 'open') {
+      if (failChatOpen) {
+        throw new Error('chat not found')
+      }
+      return { opened: true }
+    }
+    return {}
+  }
+
+  const botWorkspaces = [
+    { id: 'ws-ceo', kind: 'folder', name: 'CEO', project: null, path: 'C:\\Users\\me\\.orca\\bots\\one', branch: null, hostId: 'local' }
+  ]
+  const legacyBound: Todo[] = [
+    {
+      id: 't1',
+      text: 'Legacy bound task',
+      done: false,
+      createdAt: 1,
+      botItem: { botName: 'CEO', itemNumber: 276, uid: 'u-276', status: 'in_progress', title: 'Focus Todo' }
+    }
+  ]
+
+  const host = mockHost({
+    storage: { todos: legacyBound as never },
+    results: {
+      'workspace.list': { workspaces: botWorkspaces, truncated: false },
+      'workspace.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(createWorker(jumpCli, quiet), { host })
+
+  // 1. Direct chatId passed -> opens chat immediately without item show.
+  assert.deepEqual(
+    await worker.request('botItems.open', { botName: 'CEO', itemNumber: 276, chatId: 'chat-direct' }),
+    { ok: true, target: 'chat' }
+  )
+  assert.deepEqual(calls.at(-1), ['bot', 'chats', 'open', 'chat-direct', '--bot', 'CEO', '--focus'])
+
+  // 2. Missing chatId, uncached -> calls item show, backfills chatId/botId onto bound todo, then opens chat.
+  calls.length = 0
+  assert.deepEqual(
+    await worker.request('botItems.open', { botName: 'CEO', itemNumber: 276, uid: 'u-276' }),
+    { ok: true, target: 'chat' }
+  )
+  assert.deepEqual(calls[0], ['bot', 'item', 'show', 'u-276'])
+  assert.deepEqual(calls[1], ['bot', 'chats', 'open', 'chat-276', '--bot', 'CEO', '--focus'])
+  const backfilled = host.data().storage.todos as unknown as Todo[]
+  assert.equal(backfilled[0].botItem?.chatId, 'chat-276')
+  assert.equal(backfilled[0].botItem?.botId, 'b-ceo')
+
+  // 3. Cached item resolves chatId from catalogCache without calling item show.
+  await worker.request('botItems.refresh')
+  calls.length = 0
+  assert.deepEqual(
+    await worker.request('botItems.open', { botName: 'CEO', itemNumber: 100, uid: 'u-cached' }),
+    { ok: true, target: 'chat' }
+  )
+  assert.deepEqual(calls, [['bot', 'chats', 'open', 'chat-cached', '--bot', 'CEO', '--focus']])
+
+  // 4. When chats open fails, falls back to opening the Bot's Home folder workspace.
+  failChatOpen = true
+  assert.deepEqual(
+    await worker.request('botItems.open', { botName: 'CEO', itemNumber: 276, chatId: 'chat-gone' }),
+    { ok: true, target: 'workspace' }
+  )
+  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'ws-ceo' }])
+
+  // 5. When item has no chat AND no Bot Home workspace matches, returns { ok: false, error }.
+  showChatId = null
+  const missing = await worker.request('botItems.open', { botName: 'GhostBot', itemNumber: 9 })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.match(missing.error, /GhostBot #9/)
+  }
+  assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
 
@@ -191,7 +444,7 @@ test('polls local Bot Items, notifies once on needs_you, updates status bar, and
     visible: true,
     text: '1 to-do, 1 needs you',
     tone: 'warning',
-    tooltip: 'Needs you: Finish Focus Todo'
+    tooltip: 'Needs you: Finish Focus Todo — click to toggle Focus Todo'
   })
 
   // Polling again while still needs_you does not spam another notification.

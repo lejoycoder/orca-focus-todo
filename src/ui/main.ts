@@ -52,6 +52,7 @@ import {
   type UiState,
   type View
 } from './state.ts'
+import { createVisibilityTracker, hasPanelLayoutSize, type PanelVisibilitySignals } from './visibility.ts'
 import {
   composer,
   header,
@@ -426,6 +427,25 @@ async function loadBotItems(refresh = false, announce = false): Promise<void> {
     if (announce) {
       showToast('danger', `Could not refresh Bot Items: ${outcome.error}`)
     }
+  }
+}
+
+async function openBotItem(todo: Todo): Promise<void> {
+  const binding = todo.botItem
+  if (!binding) {
+    return
+  }
+  const outcome = await ask(
+    orca.plugin.request('botItems.open', {
+      botName: binding.botName,
+      itemNumber: binding.itemNumber,
+      ...(binding.uid ? { uid: binding.uid } : {}),
+      ...(binding.botId ? { botId: binding.botId } : {}),
+      ...(binding.chatId ? { chatId: binding.chatId } : {})
+    })
+  )
+  if (!outcome.ok) {
+    showToast('danger', outcome.error)
   }
 }
 
@@ -1259,15 +1279,9 @@ function onAct(act: string, target: HTMLElement): void {
         showToast('neutral', `Unbound ${label}.`, before)
       }
       return
-    case 'copy-item-ref':
-      if (value) {
-        if (state.row?.kind === 'menu') {
-          state.row = null
-          render(['list'])
-        }
-        void copyText(value).then((copied) =>
-          showToast(copied ? 'success' : 'danger', copied ? `Copied ${value}.` : 'Could not copy to the clipboard.')
-        )
+    case 'open-item':
+      if (todo) {
+        void openBotItem(todo)
       }
       return
     case 'edit':
@@ -1721,13 +1735,67 @@ async function start(): Promise<void> {
     void loadSettings()
   })
 
+  const visibilityTracker = createVisibilityTracker((visible) => {
+    void orca.plugin.request('panel.visibility', { visible }).catch(() => undefined)
+  })
+  let intersecting: boolean | null = null
+  let hadLayoutSize = false
+  const readVisibilitySignals = (fromResize = false): PanelVisibilitySignals => {
+    const rect = document.documentElement?.getBoundingClientRect()
+    const dimensions = {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      ...(rect ? { rootWidth: rect.width, rootHeight: rect.height } : {})
+    }
+    const hasSize = hasPanelLayoutSize(dimensions)
+    if (fromResize && !hadLayoutSize && hasSize) {
+      // The iframe just grew back from 0x0 (e.g. display:none removed); clear stale
+      // false from IntersectionObserver until it re-measures on the next frame.
+      intersecting = null
+    }
+    hadLayoutSize = hasSize
+    return {
+      visibilityState: document.visibilityState,
+      ...dimensions,
+      intersecting
+    }
+  }
+  const syncVisibility = (force = false, fromResize = false): void => {
+    const { visible, changed } = visibilityTracker.update(readVisibilitySignals(fromResize), force)
+    if (!force && changed && visible) {
+      void loadBotItems(true, false)
+    }
+  }
+
+  syncVisibility(true)
   void loadProjects()
   // Refresh Bot Items on panel open so bound cards and the picker are immediately fresh.
   void loadBotItems(true, false)
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      void loadBotItems(true, false)
-    }
+  document.addEventListener('visibilitychange', () => syncVisibility())
+  window.addEventListener('resize', () => syncVisibility(false, true))
+  const rootElement = document.documentElement
+  let resizeObserver: ResizeObserver | null = null
+  if (rootElement && typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(() => syncVisibility(false, true))
+    resizeObserver.observe(rootElement)
+  }
+  let intersectionObserver: IntersectionObserver | null = null
+  if (rootElement && typeof IntersectionObserver === 'function') {
+    intersectionObserver = new IntersectionObserver((entries) => {
+      const latest = entries[entries.length - 1]
+      if (!latest) {
+        return
+      }
+      intersecting = latest.isIntersecting
+      syncVisibility()
+    })
+    intersectionObserver.observe(rootElement)
+  }
+  window.addEventListener('pagehide', () => visibilityTracker.markHidden())
+  window.addEventListener('beforeunload', () => {
+    resizeObserver?.disconnect()
+    intersectionObserver?.disconnect()
+    visibilityTracker.markHidden()
   })
 
   orca.on('workspace.created', () => void loadProjects())

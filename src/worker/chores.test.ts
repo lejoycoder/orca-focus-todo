@@ -9,10 +9,18 @@ const todo = (id: string, extra: Partial<Todo> = {}): Todo => ({ id, text: `Task
 test('settings fall back to their defaults', () => {
   assert.deepEqual(parseSettings({}), DEFAULT_SETTINGS)
   assert.equal(DEFAULT_SETTINGS.autoTickOnItemDone, true)
+  assert.equal(DEFAULT_SETTINGS.fallbackWorkspace, '')
   assert.deepEqual(
-    parseSettings({ autoTickOnItemDone: false, archiveAfterDays: 3.9, dueReminders: false, vaultFolder: ' D:\\Vault\\Todo ' }),
+    parseSettings({
+      autoTickOnItemDone: false,
+      fallbackWorkspace: '  Shirley  ',
+      archiveAfterDays: 3.9,
+      dueReminders: false,
+      vaultFolder: ' D:\\Vault\\Todo '
+    }),
     {
       autoTickOnItemDone: false,
+      fallbackWorkspace: 'Shirley',
       archiveAfterDays: 3,
       dueReminders: false,
       vaultFolder: 'D:\\Vault\\Todo'

@@ -81,7 +81,6 @@ const ICONS = {
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   upload: '<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>',
-  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/>',
   move: '<path d="M4 12h14M13 7l5 5-5 5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
   branch:
@@ -646,7 +645,6 @@ function menu(state: UiState, todo: Todo): string {
   const binding = todo.botItem
   return `<div class="popover row-popover" role="menu">
     ${item('bind', 'bot', binding ? 'Change Bot Item…' : 'Bind Bot Item…')}
-    ${binding ? item('copy-item-ref', 'copy', `Copy item:${binding.itemNumber}`, '', `data-value="item:${binding.itemNumber}"`) : ''}
     ${binding ? item('unbind-item', 'close', 'Unbind Bot Item') : ''}
     <div class="menu-rule"></div>
     ${item('edit', 'edit', 'Edit')}
@@ -736,7 +734,7 @@ function botItemStrip(todo: Todo): string {
   if (!binding) {
     return ''
   }
-  const refValue = `item:${binding.itemNumber}`
+  const openLabel = `Open ${binding.botName} #${binding.itemNumber} chat`
   const status = binding.status
   const summaryHtml =
     binding.summary && (status === 'needs_you' || status === 'waiting' || status === 'canceled')
@@ -747,7 +745,7 @@ function botItemStrip(todo: Todo): string {
   return `<div class="bot-item-card${status ? ` card-status-${status}` : ''}">
     <div class="bot-item-line">
       ${statusBadge(status)}
-      <button class="bot-ref" type="button" data-act="copy-item-ref" data-value="${e(refValue)}" data-tip="Click to copy ${e(refValue)}" aria-label="Copy ${e(refValue)}">${e(binding.botName)} #${binding.itemNumber}</button>
+      <button class="bot-ref" type="button" data-act="open-item" data-id="${e(todo.id)}" title="${e(openLabel)}" aria-label="${e(openLabel)}">${e(binding.botName)} #${binding.itemNumber}</button>
       ${binding.title ? `<span class="bot-title grow truncate" title="${e(binding.title)}">${e(binding.title)}</span>` : '<span class="grow"></span>'}
       ${todo.archivedAt === undefined ? `<button class="bot-unbind" type="button" data-act="unbind-item" data-id="${e(todo.id)}" title="Unbind ${e(binding.botName)} #${binding.itemNumber}" aria-label="Unbind ${e(binding.botName)} #${binding.itemNumber}">${icon('close')}</button>` : ''}
     </div>

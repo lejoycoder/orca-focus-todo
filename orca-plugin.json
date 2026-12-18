@@ -13,7 +13,7 @@
   "homepage": "https://github.com/lejoycoder/orca-focus-todo",
   "icon": "assets/icon.png",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.291"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -24,31 +24,45 @@
         "id": "focus-todo",
         "title": "Focus Todo",
         "icon": "check",
-        "entry": "panel/index.html"
+        "entry": "panel/index.html",
+        "whenHidden": "keep"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
       }
     ],
     "commands": [
       {
-        "id": "focus-todo.summary",
-        "title": "Focus Todo: Show Open Tasks"
+        "id": "focus-todo.toggle",
+        "title": "Focus Todo: Toggle Panel"
       },
       {
         "id": "focus-todo.quickAdd",
         "title": "Focus Todo: New To-do"
+      },
+      {
+        "id": "focus-todo.summary",
+        "title": "Focus Todo: Show Open Tasks"
       }
     ],
     "keybindings": [
       {
-        "command": "focus-todo.quickAdd",
+        "command": "focus-todo.toggle",
         "key": "Mod+Alt+Period"
+      },
+      {
+        "command": "focus-todo.quickAdd",
+        "key": "Mod+Alt+Shift+Period"
       }
     ],
     "statusBarItems": [
       {
         "id": "open",
         "icon": "check",
-        "tooltip": "Open to-dos",
-        "command": "focus-todo.summary"
+        "tooltip": "Open or close Focus Todo",
+        "command": "focus-todo.toggle"
       }
     ],
     "settings": [
@@ -58,6 +72,14 @@
         "description": "When enabled, a to-do bound to an Orca Bot Item is automatically ticked as soon as that item transitions to Done. When disabled, only the item status badge updates.",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "fallbackWorkspace",
+        "title": "Fallback workspace",
+        "description": "Workspace or Bot name (or folder name) to open when toggling Focus Todo from a full-page view with no active workspace. Empty uses the last focused workspace, or the first local Bot home folder.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Shirley"
       },
       {
         "key": "vaultFolder",

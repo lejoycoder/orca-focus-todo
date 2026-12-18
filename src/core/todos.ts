@@ -58,6 +58,8 @@ export function parseBotItem(value: unknown): BotItemBinding | undefined {
   }
   const word = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
   const uid = word(raw.uid)
+  const botId = word(raw.botId)
+  const chatId = word(raw.chatId)
   const status =
     typeof raw.status === 'string' && (BOT_ITEM_STATUSES as readonly string[]).includes(raw.status)
       ? (raw.status as BotItemStatus)
@@ -70,6 +72,8 @@ export function parseBotItem(value: unknown): BotItemBinding | undefined {
     botName,
     itemNumber,
     ...(uid ? { uid } : {}),
+    ...(botId ? { botId } : {}),
+    ...(chatId ? { chatId } : {}),
     ...(status ? { status } : {}),
     ...(title ? { title } : {}),
     ...(summary ? { summary } : {}),
@@ -270,14 +274,19 @@ export interface StatusBarState {
   tooltip: string
 }
 
-/** What the status bar item shows. Hidden when nothing is open. Archived tasks never count. */
+/** What the status bar item shows. Stays visible even when nothing is open so clicking toggles the panel. Archived tasks never count. */
 export function statusBarOf(todos: readonly Todo[], today?: string): StatusBarState {
   const open = todos.filter((todo) => !todo.done && todo.archivedAt === undefined)
   const urgent = open.filter((todo) => priorityOf(todo) === 'urgent').length
   const overdue = today ? open.filter((todo) => todo.due && todo.due < today).length : 0
   const waiting = open.filter(needsYou)
   if (open.length === 0) {
-    return { visible: false, text: '', tone: 'neutral', tooltip: 'No open to-dos' }
+    return {
+      visible: true,
+      text: '0',
+      tone: 'neutral',
+      tooltip: 'Focus Todo — 0 open (click to toggle)'
+    }
   }
   const parts = [`${open.length} ${open.length === 1 ? 'to-do' : 'to-dos'}`]
   if (waiting.length > 0) {
@@ -289,11 +298,13 @@ export function statusBarOf(todos: readonly Todo[], today?: string): StatusBarSt
   if (overdue > 0) {
     parts.push(`${overdue} overdue`)
   }
+  const headline =
+    waiting.length > 0 ? `Needs you: ${titleOf(sortByPriority(waiting)[0])}` : `Next: ${titleOf(sortByPriority(open)[0])}`
   return {
     visible: true,
     text: parts.join(', '),
     tone: urgent > 0 || overdue > 0 ? 'danger' : waiting.length > 0 ? 'warning' : 'neutral',
-    tooltip: waiting.length > 0 ? `Needs you: ${titleOf(sortByPriority(waiting)[0])}` : `Next: ${titleOf(sortByPriority(open)[0])}`
+    tooltip: `${headline} — click to toggle Focus Todo`
   }
 }
 

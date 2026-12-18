@@ -9,10 +9,16 @@ import { PREFS_KEY, TODOS_KEY, type Todo } from './core/types.ts'
 import { parseBase, syncVault } from './core/vault.ts'
 import type { BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
 import { parsePrefs } from './ui/state.ts'
-import { applyBotItems, fetchBotItems } from './worker/botItems.ts'
+import { applyBotItems, fetchBotItems, parseBotItem, parseLocalBots } from './worker/botItems.ts'
 import { autoArchive, dueReminder, parseSettings, type Reminded, type Settings } from './worker/chores.ts'
 import { runOrcaCli, type OrcaCli } from './worker/cli.ts'
 import { vaultDiskAt, type VaultDisk } from './worker/vault.ts'
+import {
+  findBotHomeWorkspace,
+  isNoWorkspaceError,
+  resolveFallbackWorkspace,
+  type ListedWorkspace
+} from './worker/workspaces.ts'
 
 const PLUGIN_ID = 'orca-focus-todo'
 const PANEL_ID = 'focus-todo'
@@ -38,14 +44,6 @@ async function attempt<T extends object>(run: () => Promise<T>): Promise<Outcome
   } catch (error) {
     return { ok: false, error: messageOf(error) }
   }
-}
-
-type ListedWorkspace = {
-  id: string
-  kind: 'worktree' | 'folder'
-  name: string
-  project?: string | null
-  branch: string | null
 }
 
 /** Workspaces grouped into projects: Orca names the project of each; a workspace without one stands alone. */
@@ -197,10 +195,40 @@ function start(
 
   void changeTodos(withAddresses).catch((error: unknown) => orca.log(`addresses failed: ${messageOf(error)}`))
 
-  // --- quick add ---------------------------------------------------------------------------
+  // --- workspace tracking, panel toggle & quick add ----------------------------------------
+
+  let lastWorkspace: { workspaceId: string; displayName?: string; branch?: string } | null = null
+  let hasActiveWorkspace = true
+
+  function recordWorkspaceContext(
+    context: { workspaceId?: string; displayName?: string; branch?: string } | null | undefined
+  ): void {
+    if (context && context.workspaceId) {
+      hasActiveWorkspace = true
+      lastWorkspace = {
+        workspaceId: context.workspaceId,
+        ...(context.displayName ? { displayName: context.displayName } : {}),
+        ...(context.branch ? { branch: context.branch } : {})
+      }
+    } else if (context === null) {
+      hasActiveWorkspace = false
+    }
+  }
+
+  const workspaceWatch = orca.events.on('workspace.changed', ({ context }) => {
+    recordWorkspaceContext(context)
+  })
+
+  if (orca.host.has('workspace.readContext')) {
+    void orca.host
+      .call('workspace.readContext')
+      .then((context) => recordWorkspaceContext(context))
+      .catch(() => undefined)
+  }
 
   let composePending = false
   let pluginKey: string | undefined
+  const visiblePanels = new Set<string>()
 
   async function findPluginKey(): Promise<string | undefined> {
     if (pluginKey) {
@@ -217,19 +245,104 @@ function start(
     return pluginKey
   }
 
-  orca.commands.register('focus-todo.quickAdd', async () => {
-    composePending = true
-    orca.panels.post('compose', {})
+  async function localBotsForMatch() {
+    if (catalogCache?.bots) {
+      return catalogCache.bots
+    }
+    try {
+      return parseLocalBots(await cli(['bot', 'list'], { timeoutMs: 6_000 }))
+    } catch {
+      return []
+    }
+  }
+
+  async function openFallbackWorkspace(): Promise<boolean> {
+    if (!orca.host.has('workspace.list') || !orca.host.has('workspace.open')) {
+      return false
+    }
+    const [{ workspaces }, { fallbackWorkspace }, bots] = await Promise.all([
+      orca.host.call('workspace.list'),
+      settings(),
+      localBotsForMatch()
+    ])
+    const target = resolveFallbackWorkspace({
+      workspaces,
+      fallbackSetting: fallbackWorkspace,
+      lastWorkspaceId: lastWorkspace?.workspaceId,
+      bots
+    })
+    if (!target) {
+      return false
+    }
+    await orca.host.call('workspace.open', { workspaceId: target.id })
+    recordWorkspaceContext({ workspaceId: target.id, displayName: target.name, branch: target.branch ?? undefined })
+    return true
+  }
+
+  async function openPanel(missingKeyMessage = 'Could not locate the Focus Todo plugin to open its panel.'): Promise<string> {
     try {
       const key = await findPluginKey()
       if (!key) {
-        return 'Open the Focus Todo panel to add a to-do.'
+        return missingKeyMessage
       }
-      await cli(['plugin', 'open', key, `--panel=${PANEL_ID}`])
-      return ''
+      try {
+        await cli(['plugin', 'open', key, `--panel=${PANEL_ID}`])
+        return ''
+      } catch (error) {
+        if (!isNoWorkspaceError(error)) {
+          throw error
+        }
+        const opened = await openFallbackWorkspace()
+        if (!opened) {
+          return 'No local workspace is available to open Focus Todo. Open a workspace or set Fallback workspace in Focus Todo settings.'
+        }
+        await cli(['plugin', 'open', key, `--panel=${PANEL_ID}`])
+        return ''
+      }
     } catch (error) {
       return `Could not open the Focus Todo panel: ${messageOf(error)}`
     }
+  }
+
+  orca.panels.handle('panel.visibility', ({ visible }, context) => {
+    if (visible === true) {
+      visiblePanels.add(context.panel.id)
+    } else {
+      visiblePanels.delete(context.panel.id)
+    }
+    return { ok: true as const }
+  })
+
+  orca.commands.register('focus-todo.toggle', async () => {
+    let inWorkspace = hasActiveWorkspace
+    if (visiblePanels.size > 0 && orca.host.has('workspace.readContext')) {
+      try {
+        const context = await orca.host.call('workspace.readContext')
+        recordWorkspaceContext(context)
+        inWorkspace = context !== null
+      } catch {
+        // Keep last known workspace state if readContext fails.
+      }
+    }
+    if (visiblePanels.size > 0 && inWorkspace && orca.host.has('commands.run')) {
+      try {
+        await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
+        visiblePanels.clear()
+        return ''
+      } catch (error) {
+        return `Could not toggle the Focus Todo panel: ${messageOf(error)}`
+      }
+    }
+    if (!inWorkspace) {
+      visiblePanels.clear()
+    }
+    return openPanel()
+  })
+
+  orca.commands.register('focus-todo.quickAdd', async () => {
+    composePending = true
+    orca.panels.post('compose', {})
+    return openPanel('Open the Focus Todo panel to add a to-do.')
   })
 
   orca.panels.handle('compose.take', () => {
@@ -309,6 +422,117 @@ function start(
   )
 
   orca.panels.handle('botItems.refresh', () => attempt(() => syncBotItems()))
+
+  orca.panels.handle('botItems.open', async (input): Promise<Outcome<{ target: 'chat' | 'workspace' }>> => {
+    const botName = typeof input?.botName === 'string' ? input.botName.trim() : ''
+    const itemNumber =
+      typeof input?.itemNumber === 'number' && Number.isInteger(input.itemNumber) && input.itemNumber > 0
+        ? input.itemNumber
+        : 0
+    if (!botName || !itemNumber) {
+      return { ok: false, error: 'Missing Bot Item reference.' }
+    }
+    const uid = typeof input.uid === 'string' && input.uid.trim() ? input.uid.trim() : undefined
+    let botId = typeof input.botId === 'string' && input.botId.trim() ? input.botId.trim() : undefined
+    let chatId = typeof input.chatId === 'string' && input.chatId.trim() ? input.chatId.trim() : undefined
+
+    if (!chatId && catalogCache) {
+      const cached = catalogCache.items.find(
+        (item) =>
+          (uid && item.uid === uid) ||
+          (item.botName.toLowerCase() === botName.toLowerCase() && item.number === itemNumber)
+      )
+      if (cached) {
+        chatId = cached.chatId
+        botId = botId ?? cached.botId
+      }
+    }
+
+    if (!chatId) {
+      try {
+        const answer = await cli(['bot', 'item', 'show', uid ?? String(itemNumber)], { timeoutMs: 6_000 })
+        const rawItem = (answer as { item?: unknown })?.item ?? answer
+        const parsed = parseBotItem(rawItem, botName)
+        if (parsed && (uid || parsed.botName.toLowerCase() === botName.toLowerCase())) {
+          chatId = parsed.chatId
+          botId = botId ?? parsed.botId
+          if (catalogCache) {
+            const items = catalogCache.items.filter((item) => item.uid !== parsed.uid)
+            items.push(parsed)
+            catalogCache = { ...catalogCache, items }
+          }
+          if (parsed.chatId || parsed.botId || parsed.uid) {
+            await changeTodos((todos) => {
+              let touched = false
+              const next = todos.map((todo) => {
+                const binding = todo.botItem
+                if (
+                  !binding ||
+                  !(
+                    (binding.uid && binding.uid === parsed.uid) ||
+                    (binding.botName.toLowerCase() === parsed.botName.toLowerCase() &&
+                      binding.itemNumber === parsed.number)
+                  )
+                ) {
+                  return todo
+                }
+                const nextUid = binding.uid ?? parsed.uid
+                const nextBotId = parsed.botId ?? binding.botId
+                const nextChatId = parsed.chatId ?? binding.chatId
+                if (nextUid === binding.uid && nextBotId === binding.botId && nextChatId === binding.chatId) {
+                  return todo
+                }
+                touched = true
+                return {
+                  ...todo,
+                  botItem: {
+                    ...binding,
+                    ...(nextUid ? { uid: nextUid } : {}),
+                    ...(nextBotId ? { botId: nextBotId } : {}),
+                    ...(nextChatId ? { chatId: nextChatId } : {})
+                  }
+                }
+              })
+              return touched ? next : todos
+            })
+          }
+        }
+      } catch (error) {
+        orca.log(`could not look up chat for ${botName} #${itemNumber}: ${messageOf(error)}`)
+      }
+    }
+
+    let chatError = ''
+    if (chatId) {
+      try {
+        await cli(['bot', 'chats', 'open', chatId, '--bot', botName, '--focus'])
+        return { ok: true, target: 'chat' as const }
+      } catch (error) {
+        chatError = messageOf(error)
+        orca.log(`could not open chat ${chatId} for ${botName} #${itemNumber}: ${chatError}`)
+      }
+    }
+
+    if (orca.host.has('workspace.list') && orca.host.has('workspace.open')) {
+      try {
+        const { workspaces } = await orca.host.call('workspace.list')
+        const home = findBotHomeWorkspace(workspaces, botName, botId)
+        if (home) {
+          await orca.host.call('workspace.open', { workspaceId: home.id })
+          return { ok: true, target: 'workspace' as const }
+        }
+      } catch (error) {
+        orca.log(`could not open Bot Home workspace for ${botName}: ${messageOf(error)}`)
+      }
+    }
+
+    return {
+      ok: false,
+      error: chatError
+        ? `Could not open ${botName} #${itemNumber}: ${chatError}`
+        : `Could not find a chat or Home workspace for ${botName} #${itemNumber}.`
+    }
+  })
 
   // --- chores & Obsidian vault sync --------------------------------------------------------
 
@@ -449,6 +673,7 @@ function start(
     stop() {
       timers.forEach((timer) => clearInterval(timer))
       settingsWatch.dispose()
+      workspaceWatch.dispose()
     },
     async look() {
       await lookAtBotItems()

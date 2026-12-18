@@ -6,10 +6,13 @@ test('parseCliOutput returns the result of a successful command', () => {
   assert.deepEqual(parseCliOutput('{"ok":true,"result":{"repos":[]}}'), { repos: [] })
 })
 
-test('parseCliOutput throws the CLI error message', () => {
+test('parseCliOutput throws the CLI error message and attaches its error code', () => {
   assert.throws(
-    () => parseCliOutput('{"ok":false,"error":{"code":"x","message":"no such worktree"}}'),
-    /no such worktree/
+    () => parseCliOutput('{"ok":false,"error":{"code":"no_workspace","message":"no workspace open"}}'),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message === 'no workspace open' &&
+      (error as { code?: unknown }).code === 'no_workspace'
   )
   assert.throws(() => parseCliOutput('{"ok":false}'), /reported a failure/)
   assert.throws(() => parseCliOutput('not json'), /did not answer with JSON/)

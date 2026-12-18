@@ -30,6 +30,14 @@ export interface BotItemsCatalog {
   fetchedAt: number
 }
 
+export interface OpenBotItemInput {
+  botName: string
+  itemNumber: number
+  uid?: string
+  botId?: string
+  chatId?: string
+}
+
 /** A request either worked or failed with a message fit to show the person. */
 export type Outcome<T = object> = ({ ok: true } & T) | { ok: false; error: string }
 
@@ -43,6 +51,8 @@ declare module 'orca' {
     'botItems.list': { input: { refresh?: boolean }; output: Outcome<BotItemsCatalog> }
     /** Forces an immediate refresh of local bots, items, and bound to-do statuses. */
     'botItems.refresh': { output: Outcome<BotItemsCatalog> }
+    /** Opens a bound Bot Item's chat tab (or falls back to the Bot's Home workspace). */
+    'botItems.open': { input: OpenBotItemInput; output: Outcome<{ target: 'chat' | 'workspace' }> }
     /** Whether a folder is there, before it is saved as the vault folder. */
     'vault.check': { input: { folder: string }; output: { exists: boolean } }
     /** Applies what the panel changed in the list to the list as it stands, in turn with the
@@ -53,6 +63,8 @@ declare module 'orca' {
     'prefs.change': { input: { patch: Partial<Prefs> }; output: Outcome }
     /** Whether the quick-add shortcut was pressed while no panel was open to hear it. Asking clears it. */
     'compose.take': { output: { pending: boolean } }
+    /** Reports whether this panel instance is currently visible so `focus-todo.toggle` can collapse or open it. */
+    'panel.visibility': { input: { visible: boolean }; output: { ok: true } }
   }
   interface PluginPanelEvents {
     /** The quick-add shortcut was pressed: open the form for a new to-do. */

@@ -69,19 +69,30 @@ test('titleOf is the first line without Markdown markers', () => {
   assert.equal(titleOf(todo('a', { text: 'x'.repeat(80) })).length, 60)
 })
 
-test('statusBarOf counts open tasks and flags urgent ones', () => {
-  assert.equal(statusBarOf([todo('a', { done: true })]).visible, false)
+test('statusBarOf stays visible with 0 open tasks and flags urgent ones', () => {
+  assert.deepEqual(statusBarOf([]), {
+    visible: true,
+    text: '0',
+    tone: 'neutral',
+    tooltip: 'Focus Todo — 0 open (click to toggle)'
+  })
+  assert.deepEqual(statusBarOf([todo('a', { done: true }), todo('b', { archivedAt: 5 })]), {
+    visible: true,
+    text: '0',
+    tone: 'neutral',
+    tooltip: 'Focus Todo — 0 open (click to toggle)'
+  })
   assert.deepEqual(statusBarOf([todo('a'), todo('b', { done: true })]), {
     visible: true,
     text: '1 to-do',
     tone: 'neutral',
-    tooltip: 'Next: Task a'
+    tooltip: 'Next: Task a — click to toggle Focus Todo'
   })
   assert.deepEqual(statusBarOf([todo('a'), todo('b', { priority: 'urgent' })]), {
     visible: true,
     text: '2 to-dos, 1 urgent',
     tone: 'danger',
-    tooltip: 'Next: Task b'
+    tooltip: 'Next: Task b — click to toggle Focus Todo'
   })
 })
 
@@ -111,7 +122,7 @@ test('a to-do needs the person when its bound bot item is needs_you', () => {
     visible: true,
     text: '2 to-dos, 1 needs you',
     tone: 'warning',
-    tooltip: 'Needs you: Task b'
+    tooltip: 'Needs you: Task b — click to toggle Focus Todo'
   })
   const two = [
     todo('b', { botItem: { ...binding, status: 'needs_you' } }),
@@ -121,7 +132,7 @@ test('a to-do needs the person when its bound bot item is needs_you', () => {
     visible: true,
     text: '2 to-dos, 2 need you, 1 urgent',
     tone: 'danger',
-    tooltip: 'Needs you: Task c'
+    tooltip: 'Needs you: Task c — click to toggle Focus Todo'
   })
 })
 
@@ -150,6 +161,8 @@ test('parseTodos keeps the newer fields and valid botItem bindings', () => {
       botName: 'CEO',
       itemNumber: 276,
       uid: 'uid-276',
+      botId: 'b-ceo',
+      chatId: 'chat-276',
       status: 'needs_you',
       title: 'Focus Todo',
       summary: 'Approve plan?',

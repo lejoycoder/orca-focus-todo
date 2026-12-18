@@ -397,6 +397,8 @@ export function bindingFromItem(item: BotItemInfo, now: number): BotItemBinding 
     botName: item.botName,
     itemNumber: item.number,
     uid: item.uid,
+    ...(item.botId ? { botId: item.botId } : {}),
+    ...(item.chatId ? { chatId: item.chatId } : {}),
     status: item.status,
     title: item.title,
     ...(item.summary ? { summary: item.summary } : {}),
