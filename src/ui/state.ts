@@ -19,6 +19,7 @@ import {
   DEFAULT_LIST,
   PRIORITIES,
   type BotBinding,
+  type BotChatLink,
   type BotItemBinding,
   type Priority,
   type Todo,
@@ -453,12 +454,28 @@ export function bindTodoItem(todos: readonly Todo[], id: string, item: BotItemIn
   return todos.map((todo) => (todo.id === id ? { ...todo, botItem } : todo))
 }
 
+function botItemMatchesLocalChat(botItem: BotItemBinding, botChat: BotChatLink): boolean {
+  if (botChat.server) {
+    return false
+  }
+  if (botItem.chatId && botChat.chatId) {
+    return botItem.chatId === botChat.chatId
+  }
+  if (botItem.botId && botChat.botId) {
+    return botItem.botId === botChat.botId
+  }
+  return botItem.botName.toLowerCase() === botChat.botName.toLowerCase()
+}
+
 export function unbindTodoItem(todos: readonly Todo[], id: string): Todo[] {
   return todos.map((todo) => {
     if (todo.id !== id || !todo.botItem) {
       return todo
     }
-    const { botItem: _botItem, ...rest } = todo
+    const { botItem, ...rest } = todo
+    if (rest.botChat && botItemMatchesLocalChat(botItem, rest.botChat)) {
+      return { ...rest, botChat: { ...rest.botChat, autoBindSuppressed: true } }
+    }
     return rest
   })
 }
@@ -525,11 +542,16 @@ export function updateTodo(todos: readonly Todo[], id: string, form: TaskForm): 
     if (todo.id !== id) {
       return todo
     }
-    const { text: _text, bot: _bot, priority: _priority, tags: _tags, due: _due, botItem: _botItem, ...kept } = todo
+    const { text: _text, bot: _bot, priority: _priority, tags: _tags, due: _due, botItem: prevBotItem, ...kept } = todo
+    const nextBotChat =
+      prevBotItem && !fields.botItem && kept.botChat && botItemMatchesLocalChat(prevBotItem, kept.botChat)
+        ? { ...kept.botChat, autoBindSuppressed: true }
+        : kept.botChat
+    const base = nextBotChat ? { ...kept, botChat: nextBotChat } : kept
     if (form.list === undefined) {
-      return { ...kept, ...fields }
+      return { ...base, ...fields }
     }
-    const { list: _list, ...withoutList } = kept
+    const { list: _list, ...withoutList } = base
     return { ...withoutList, ...fields, ...(form.list !== DEFAULT_LIST ? { list: form.list } : {}) }
   })
 }

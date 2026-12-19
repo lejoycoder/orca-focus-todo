@@ -1,8 +1,8 @@
 // Fetches Orca local bots and their items via the `orca` CLI JSON interface, and applies live
 // status updates to bound to-dos. Remote paired-server bots (with a `server` field) are skipped
 // so an offline peer machine never stalls local polling.
-import { PRIORITY_LABELS, priorityOf, titleOf, withDone } from '../core/todos.ts'
-import { BOT_ITEM_STATUSES, type BotItemBinding, type BotItemStatus, type Todo } from '../core/types.ts'
+import { titleOf, withDone } from '../core/todos.ts'
+import { BOT_ITEM_STATUSES, type BotChatLink, type BotItemBinding, type BotItemStatus, type Todo } from '../core/types.ts'
 import type { OrcaCli } from './cli.ts'
 
 const BOT_LIST_TIMEOUT_MS = 6_000
@@ -240,34 +240,11 @@ export function matchNewBotChat(
   return [...candidates].sort(byTimeDesc)[0]
 }
 
-/** Builds concise handoff message body for Scheme B one-click send to a Bot. */
-export function buildBotSendBody(input: { todo: Todo; categoryTitle?: string; note?: string }): string {
-  const { todo, categoryTitle, note } = input
-  const lines: string[] = [todo.text.trim() || titleOf(todo)]
-  const meta: string[] = []
-  if (categoryTitle?.trim()) {
-    meta.push(`分类：${categoryTitle.trim()}`)
-  }
-  const priority = priorityOf(todo)
-  if (priority !== 'none') {
-    meta.push(`优先级：${PRIORITY_LABELS[priority]}`)
-  }
-  if (todo.tags && todo.tags.length > 0) {
-    meta.push(`标签：${todo.tags.map((t) => `#${t}`).join(' ')}`)
-  }
-  if (todo.due) {
-    meta.push(`截止：${todo.due}`)
-  }
-  if (meta.length > 0) {
-    lines.push('', meta.join(' | '))
-  }
-  if (note?.trim()) {
-    lines.push('', `补充说明：${note.trim()}`)
-  }
-  const key = todo.ref ?? todo.id
-  const refLine = todo.ref ? `Todo: ${todo.ref} (${todo.id})` : `Todo: ${todo.id}`
-  lines.push('', refLine, `完成后可运行：focus-todo done ${key}`)
-  return `${lines.join('\n')}\n`
+/** Builds minimal handoff message body for Scheme B one-click send to a Bot. */
+export function buildBotSendBody(input: { todo: Todo; note?: string }): string {
+  const content = input.todo.text.trim() || titleOf(input.todo)
+  const extra = input.note?.trim()
+  return extra ? `${content}\n\n补充说明：${extra}` : content
 }
 
 /** Parses one raw item from `orca bot item list` or `orca bot item show` at the CLI boundary. */
@@ -429,9 +406,47 @@ export interface ApplyBotItemsResult {
   autoTicked: Todo[]
 }
 
+const AUTO_BIND_STATUS_RANK: Record<BotItemStatus, number> = {
+  needs_you: 0,
+  in_progress: 1,
+  waiting: 2,
+  planned: 3,
+  // Closed items tie on status rank so the most recently updated closed item wins.
+  done: 4,
+  canceled: 4
+}
+
+function pickAutoBindItem(candidates: readonly BotItemInfo[], botChat: BotChatLink): BotItemInfo | undefined {
+  let best: BotItemInfo | undefined
+  for (const item of candidates) {
+    const sameBot =
+      botChat.botId && item.botId
+        ? item.botId === botChat.botId
+        : item.botName.toLowerCase() === botChat.botName.toLowerCase()
+    if (!sameBot) {
+      continue
+    }
+    if (!best) {
+      best = item
+      continue
+    }
+    const rankDiff = AUTO_BIND_STATUS_RANK[item.status] - AUTO_BIND_STATUS_RANK[best.status]
+    if (
+      rankDiff < 0 ||
+      (rankDiff === 0 &&
+        ((item.updatedAt ?? 0) > (best.updatedAt ?? 0) ||
+          ((item.updatedAt ?? 0) === (best.updatedAt ?? 0) && item.number > best.number)))
+    ) {
+      best = item
+    }
+  }
+  return best
+}
+
 /**
- * Applies synced Bot Item statuses to bound to-dos. Returns the exact same `todos` array
- * reference when nothing changed so callers skip redundant storage writes.
+ * Applies synced Bot Item statuses to bound to-dos, and auto-binds unbound local `botChat`
+ * to-dos when an item appears in the same `chatId` (unless `autoBindSuppressed` is set).
+ * Returns the exact same `todos` array reference when nothing changed so callers skip redundant writes.
  */
 export function applyBotItems(
   todos: readonly Todo[],
@@ -443,9 +458,18 @@ export function applyBotItems(
   }
   const byUid = new Map<string, BotItemInfo>()
   const byBotNum = new Map<string, BotItemInfo>()
+  const byChatId = new Map<string, BotItemInfo[]>()
   for (const item of items) {
     byUid.set(item.uid, item)
     byBotNum.set(itemKey(item.botName, item.number), item)
+    if (item.chatId) {
+      const bucket = byChatId.get(item.chatId)
+      if (bucket) {
+        bucket.push(item)
+      } else {
+        byChatId.set(item.chatId, [item])
+      }
+    }
   }
 
   let changed = false
@@ -453,20 +477,29 @@ export function applyBotItems(
   const autoTicked: Todo[] = []
 
   const next = todos.map((todo) => {
-    const binding = todo.botItem
-    if (!binding || todo.archivedAt !== undefined) {
+    if (todo.archivedAt !== undefined) {
       return todo
     }
-    const found = (binding.uid ? byUid.get(binding.uid) : undefined) ?? byBotNum.get(itemKey(binding.botName, binding.itemNumber))
+    const binding = todo.botItem
+    let found: BotItemInfo | undefined
+    if (binding) {
+      found = (binding.uid ? byUid.get(binding.uid) : undefined) ?? byBotNum.get(itemKey(binding.botName, binding.itemNumber))
+    } else if (todo.botChat?.chatId && !todo.botChat.server && todo.botChat.autoBindSuppressed !== true) {
+      const candidates = byChatId.get(todo.botChat.chatId)
+      if (candidates) {
+        found = pickAutoBindItem(candidates, todo.botChat)
+      }
+    }
     if (!found) {
       return todo
     }
 
-    const prevStatus = binding.status
+    const prevStatus = binding?.status
     const shouldAutoTick = options.autoTickOnItemDone && !todo.done && found.status === 'done' && prevStatus !== 'done'
-    const autoTickedFlag = shouldAutoTick ? true : binding.autoTicked === true && todo.done ? true : undefined
+    const autoTickedFlag = shouldAutoTick ? true : binding?.autoTicked === true && todo.done ? true : undefined
 
     const sameSnapshot =
+      binding !== undefined &&
       binding.botName === found.botName &&
       binding.itemNumber === found.number &&
       binding.uid === found.uid &&

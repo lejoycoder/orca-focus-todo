@@ -185,6 +185,20 @@ test('parseBot, parseBotChat, botsOf, and parseTodos whitelist fields while pres
   assert.equal(parseBotChat({ botName: '小星', sentAt: Number.NaN }), undefined)
   assert.equal(parseBotChat({ botName: '', sentAt: 100 }), undefined)
 
+  // autoBindSuppressed is whitelisted only when strictly true; false/malformed/omitted stay omitted for legacy compatibility.
+  assert.deepEqual(
+    parseBotChat({ botName: '小星', chatId: 'c-1', sentAt: 100, autoBindSuppressed: true }),
+    { botName: '小星', chatId: 'c-1', sentAt: 100, autoBindSuppressed: true }
+  )
+  assert.deepEqual(
+    parseBotChat({ botName: '小星', chatId: 'c-1', sentAt: 100, autoBindSuppressed: false }),
+    { botName: '小星', chatId: 'c-1', sentAt: 100 }
+  )
+  assert.deepEqual(
+    parseBotChat({ botName: '小星', chatId: 'c-1', sentAt: 100, autoBindSuppressed: 'yes' }),
+    { botName: '小星', chatId: 'c-1', sentAt: 100 }
+  )
+
   const parsed = parseTodos([
     {
       id: 't1',

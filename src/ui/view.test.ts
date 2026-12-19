@@ -262,6 +262,82 @@ test('de-projectized UI: form binds Bot (with remote source), cards show Bot bad
   assert.ok(!pickingBubble.includes('data-input="send-open-after" data-id="x2" checked'))
 })
 
+test('card deduplicates botChat strip when botItem points to the same chat, and keeps it otherwise', () => {
+  const todos: Todo[] = [
+    {
+      id: 'dedup-same-chat',
+      text: 'Auto-bound same chat',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-same', sentAt: NOW },
+      botItem: { botName: '小星', botId: 'b-star', itemNumber: 42, chatId: 'c-same', status: 'in_progress', title: 'Same chat item' }
+    },
+    {
+      id: 'dedup-same-bot-jumpable',
+      text: 'Same bot without botChat chatId',
+      done: false,
+      createdAt: NOW,
+      botChat: { botName: '小星', botId: 'b-star', sentAt: NOW },
+      botItem: { botName: '小星', botId: 'b-star', itemNumber: 43, chatId: 'c-43', status: 'in_progress', title: 'Jumpable item' }
+    },
+    {
+      id: 'keep-no-item',
+      text: 'Pending chat without item',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-pending', sentAt: NOW }
+    },
+    {
+      id: 'keep-unbound',
+      text: 'Manually unbound chat',
+      done: false,
+      createdAt: NOW,
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-unbound', sentAt: NOW, autoBindSuppressed: true }
+    },
+    {
+      id: 'keep-diff-chat',
+      text: 'Same bot different chat',
+      done: false,
+      createdAt: NOW,
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-new', sentAt: NOW },
+      botItem: { botName: '小星', botId: 'b-star', itemNumber: 44, chatId: 'c-old', status: 'in_progress', title: 'Old chat item' }
+    },
+    {
+      id: 'keep-diff-bot',
+      text: 'Different bot',
+      done: false,
+      createdAt: NOW,
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-star', sentAt: NOW },
+      botItem: { botName: 'CEO', botId: 'b-ceo', itemNumber: 290, chatId: 'c-ceo', status: 'in_progress', title: 'CEO item' }
+    },
+    {
+      id: 'keep-remote',
+      text: 'Remote chat with local item',
+      done: false,
+      createdAt: NOW,
+      botChat: { botName: '副机管家', server: 'office-laptop', sentAt: NOW },
+      botItem: { botName: '副机管家', itemNumber: 7, chatId: 'c-local', status: 'in_progress', title: 'Local item' }
+    }
+  ]
+
+  const html = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, sort: 'manual' } }), NOW)
+  // Deduplicated cards keep open-item and hide open-bot-chat.
+  assert.ok(html.includes('data-act="open-item" data-id="dedup-same-chat"'))
+  assert.ok(!html.includes('data-act="open-bot-chat" data-id="dedup-same-chat"'))
+  assert.ok(html.includes('data-act="open-item" data-id="dedup-same-bot-jumpable"'))
+  assert.ok(!html.includes('data-act="open-bot-chat" data-id="dedup-same-bot-jumpable"'))
+
+  // Non-duplicate cards show open-bot-chat.
+  assert.ok(html.includes('data-act="open-bot-chat" data-id="keep-no-item"'))
+  assert.ok(html.includes('data-act="open-bot-chat" data-id="keep-unbound"'))
+  assert.ok(html.includes('data-act="open-bot-chat" data-id="keep-diff-chat"'))
+  assert.ok(html.includes('data-act="open-item" data-id="keep-diff-chat"'))
+  assert.ok(html.includes('data-act="open-bot-chat" data-id="keep-diff-bot"'))
+  assert.ok(html.includes('data-act="open-bot-chat" data-id="keep-remote"'))
+})
+
 test('the Bot Item binding picker renders bot filter pills, search input, and open items first', () => {
   const html = list(
     stateOf({

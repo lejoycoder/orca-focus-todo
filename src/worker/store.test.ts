@@ -74,6 +74,31 @@ test('parseStore and normalizeStore preserve bot, botChat, and legacy project fi
           sentAt: 12345,
           stray: 2
         }
+      },
+      {
+        id: 't2',
+        text: 'Local chat with autoBindSuppressed',
+        done: false,
+        createdAt: 11,
+        botChat: {
+          botName: '小星',
+          botId: 'b-star',
+          chatId: 'c-suppressed',
+          sentAt: 23456,
+          autoBindSuppressed: true
+        }
+      },
+      {
+        id: 't3',
+        text: 'Legacy local chat without autoBindSuppressed',
+        done: false,
+        createdAt: 12,
+        botChat: {
+          botName: 'CEO',
+          chatId: 'c-legacy',
+          sentAt: 34567,
+          autoBindSuppressed: false
+        }
       }
     ],
     refs: { prefixes: {}, next: {} }
@@ -87,6 +112,18 @@ test('parseStore and normalizeStore preserve bot, botChat, and legacy project fi
     sentAt: 12345,
     server: 'office-laptop',
     messageId: 'm-1'
+  })
+  assert.deepEqual(normalized.todos[1].botChat, {
+    botName: '小星',
+    botId: 'b-star',
+    chatId: 'c-suppressed',
+    sentAt: 23456,
+    autoBindSuppressed: true
+  })
+  assert.deepEqual(normalized.todos[2].botChat, {
+    botName: 'CEO',
+    chatId: 'c-legacy',
+    sentAt: 34567
   })
   assert.equal(storeSignature(normalized), storeSignature(parseStore(JSON.parse(storeSignature(normalized)))))
 })

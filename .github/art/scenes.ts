@@ -32,8 +32,10 @@ const work: Todo[] = [
     tags: ['laser'],
     botItem: {
       botName: '小星',
+      botId: 'b-star',
       itemNumber: 42,
       uid: 'u-42',
+      chatId: 'c-star-1',
       status: 'in_progress',
       title: '激光振镜温漂排查'
     },

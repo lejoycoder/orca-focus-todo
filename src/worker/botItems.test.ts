@@ -221,6 +221,81 @@ test('applyBotItems backfills botId and chatId onto legacy bound to-dos and sett
   assert.equal(second.todos, first.todos)
 })
 
+test('applyBotItems auto-binds unbound local botChat by chatId with active priority, closed fallback, stability, suppression, remote guard, and autoTick synergy', () => {
+  const catalog: BotItemInfo[] = [
+    // Chat c-multi has planned, in_progress (older & newer), waiting, and done -> should pick newest in_progress (#22).
+    { uid: 'u-20', number: 20, botId: 'b-star', botName: '小星', chatId: 'c-multi', title: 'Planned work', status: 'planned', updatedAt: 500 },
+    { uid: 'u-21', number: 21, botId: 'b-star', botName: '小星', chatId: 'c-multi', title: 'Older active', status: 'in_progress', updatedAt: 100 },
+    { uid: 'u-22', number: 22, botId: 'b-star', botName: '小星', chatId: 'c-multi', title: 'Newer active', status: 'in_progress', updatedAt: 200 },
+    { uid: 'u-23', number: 23, botId: 'b-star', botName: '小星', chatId: 'c-multi', title: 'Waiting work', status: 'waiting', updatedAt: 900 },
+    { uid: 'u-24', number: 24, botId: 'b-star', botName: '小星', chatId: 'c-multi', title: 'Done work', status: 'done', updatedAt: 999 },
+    // Chat c-needs has needs_you vs in_progress -> needs_you wins and triggers becameNeedsYou.
+    { uid: 'u-30', number: 30, botId: 'b-ceo', botName: 'CEO', chatId: 'c-needs', title: 'Working', status: 'in_progress', updatedAt: 900 },
+    { uid: 'u-31', number: 31, botId: 'b-ceo', botName: 'CEO', chatId: 'c-needs', title: 'Need decision', status: 'needs_you', summary: 'Approve?', updatedAt: 100 },
+    // Chat c-closed has only closed items (done older, canceled newer) -> newest updatedAt (#41) wins.
+    { uid: 'u-40', number: 40, botId: 'b-star', botName: '小星', chatId: 'c-closed', title: 'Old done', status: 'done', updatedAt: 100 },
+    { uid: 'u-41', number: 41, botId: 'b-star', botName: '小星', chatId: 'c-closed', title: 'Newer canceled', status: 'canceled', summary: 'Dropped', updatedAt: 300 },
+    // Chat c-done has a single done item -> auto-ticks when autoTickOnItemDone is true.
+    { uid: 'u-50', number: 50, botId: 'b-star', botName: '小星', chatId: 'c-done', title: 'Finished fast', status: 'done', updatedAt: 400 },
+    // Chat c-suppressed / c-remote / c-mismatch items
+    { uid: 'u-60', number: 60, botId: 'b-star', botName: '小星', chatId: 'c-suppressed', title: 'Do not rebind', status: 'in_progress', updatedAt: 400 },
+    { uid: 'u-70', number: 70, botId: 'b-remote', botName: '副机管家', chatId: 'c-remote', title: 'Same id locally', status: 'in_progress', updatedAt: 400 }
+  ]
+
+  const list: Todo[] = [
+    todo('multi', { botChat: { botName: '小星', botId: 'b-star', chatId: 'c-multi', sentAt: 10 } }),
+    todo('needs', { botChat: { botName: 'CEO', chatId: 'c-needs', sentAt: 10 } }),
+    todo('closed', { botChat: { botName: '小星', chatId: 'c-closed', sentAt: 10 } }),
+    todo('done-synergy', { botChat: { botName: '小星', chatId: 'c-done', sentAt: 10 } }),
+    todo('suppressed', { botChat: { botName: '小星', chatId: 'c-suppressed', sentAt: 10, autoBindSuppressed: true } }),
+    todo('remote', { botChat: { botName: '副机管家', botId: 'b-remote', server: 'office-laptop', chatId: 'c-remote', sentAt: 10 } }),
+    todo('no-match', { botChat: { botName: '小星', chatId: 'c-none', sentAt: 10 } }),
+    todo('bot-mismatch', { botChat: { botName: 'CEO', chatId: 'c-multi', sentAt: 10 } }),
+    todo('archived', { archivedAt: 1, botChat: { botName: '小星', chatId: 'c-multi', sentAt: 10 } })
+  ]
+
+  const applied = applyBotItems(list, catalog, { autoTickOnItemDone: true, now: 1000 })
+  assert.equal(applied.todos[0].botItem?.itemNumber, 22)
+  assert.equal(applied.todos[0].botItem?.chatId, 'c-multi')
+  assert.equal(applied.todos[1].botItem?.itemNumber, 31)
+  assert.equal(applied.todos[1].botItem?.status, 'needs_you')
+  assert.deepEqual(applied.becameNeedsYou.map((t) => t.id), ['needs'])
+  assert.equal(applied.todos[2].botItem?.itemNumber, 41)
+  assert.equal(applied.todos[2].botItem?.status, 'canceled')
+  assert.equal(applied.todos[3].botItem?.itemNumber, 50)
+  assert.equal(applied.todos[3].done, true)
+  assert.equal(applied.todos[3].botItem?.autoTicked, true)
+  assert.deepEqual(applied.autoTicked.map((t) => t.id), ['done-synergy'])
+  // Guarded todos stay unbound.
+  assert.equal(applied.todos[4].botItem, undefined)
+  assert.equal(applied.todos[5].botItem, undefined)
+  assert.equal(applied.todos[6].botItem, undefined)
+  assert.equal(applied.todos[7].botItem, undefined)
+  assert.equal(applied.todos[8].botItem, undefined)
+
+  // Stability: once auto-bound to #22, a later poll adding a needs_you item in c-multi must NOT jump away from #22.
+  const laterCatalog: BotItemInfo[] = [
+    ...catalog,
+    { uid: 'u-29', number: 29, botId: 'b-star', botName: '小星', chatId: 'c-multi', title: 'Later urgent', status: 'needs_you', updatedAt: 2000 }
+  ]
+  const second = applyBotItems(applied.todos, laterCatalog, { autoTickOnItemDone: true, now: 2000 })
+  assert.equal(second.todos, applied.todos)
+  assert.equal(second.todos[0].botItem?.itemNumber, 22)
+
+  // Resending a new chat clears autoBindSuppressed and allows auto-binding again.
+  const resent = [
+    todo('suppressed', { botChat: { botName: '小星', chatId: 'c-suppressed', sentAt: 3000 } })
+  ]
+  const afterResend = applyBotItems(resent, catalog, { autoTickOnItemDone: true, now: 3100 })
+  assert.equal(afterResend.todos[0].botItem?.itemNumber, 60)
+
+  // With autoTickOnItemDone OFF, auto-binding a done item binds without ticking.
+  const noTick = applyBotItems([list[3]], catalog, { autoTickOnItemDone: false, now: 1000 })
+  assert.equal(noTick.todos[0].botItem?.itemNumber, 50)
+  assert.equal(noTick.todos[0].done, false)
+  assert.deepEqual(noTick.autoTicked, [])
+})
+
 test('parseAvailableBots returns local and remote bots with server metadata while parseLocalBots skips remote', () => {
   const raw = {
     bots: [
@@ -237,28 +312,50 @@ test('parseAvailableBots returns local and remote bots with server metadata whil
   assert.deepEqual(parseLocalBots(raw).map((b) => b.name), ['CEO'])
 })
 
-test('buildBotSendBody formats task, metadata, optional note, ref, and done command hint', () => {
-  const body = buildBotSendBody({
-    todo: {
-      id: 't-1',
-      ref: 'TODO-7',
-      text: '完成激光标定\n- [ ] 检查光路',
-      done: false,
-      createdAt: 1,
-      priority: 'high',
-      tags: ['laser', 'qa'],
-      due: '2026-12-31'
-    },
-    categoryTitle: '工作',
-    note: '优先查振镜温漂'
-  })
-  assert.ok(body.includes('完成激光标定'))
-  assert.ok(body.includes('工作'))
-  assert.ok(body.includes('#laser'))
-  assert.ok(body.includes('2026-12-31'))
-  assert.ok(body.includes('优先查振镜温漂'))
-  assert.ok(body.includes('TODO-7'))
-  assert.ok(body.includes('focus-todo done TODO-7'))
+test('buildBotSendBody outputs clean single/multi-line task text with zero duplication or noise, plus optional note', () => {
+  const singleLineTodo: Todo = {
+    id: 't-single',
+    ref: 'TODO-3',
+    text: '  排查激光振镜漂移  ',
+    done: false,
+    createdAt: 1,
+    priority: 'urgent',
+    tags: ['laser', 'qa'],
+    due: '2026-12-31'
+  }
+  const singleWithoutNote = buildBotSendBody({ todo: singleLineTodo })
+  assert.equal(singleWithoutNote, '排查激光振镜漂移')
+  assert.equal(singleWithoutNote.split('排查激光振镜漂移').length - 1, 1)
+  assert.ok(!singleWithoutNote.includes('Todo:'))
+  assert.ok(!singleWithoutNote.includes('TODO-3'))
+  assert.ok(!singleWithoutNote.includes('focus-todo done'))
+  assert.ok(!singleWithoutNote.includes('分类：'))
+  assert.ok(!singleWithoutNote.includes('优先级：'))
+  assert.ok(!singleWithoutNote.includes('标签：'))
+  assert.ok(!singleWithoutNote.includes('截止：'))
+  assert.ok(!singleWithoutNote.includes('补充说明：'))
+
+  const multiLineTodo: Todo = {
+    id: 't-multi',
+    ref: 'TODO-7',
+    text: '完成激光标定\n- [ ] 检查光路\n- [ ] 记录温漂',
+    done: false,
+    createdAt: 1,
+    priority: 'high',
+    tags: ['laser'],
+    due: '2026-12-31'
+  }
+  const multiWithoutNote = buildBotSendBody({ todo: multiLineTodo, note: '   ' })
+  assert.equal(multiWithoutNote, '完成激光标定\n- [ ] 检查光路\n- [ ] 记录温漂')
+  assert.equal(multiWithoutNote.split('完成激光标定').length - 1, 1)
+
+  const multiWithNote = buildBotSendBody({ todo: multiLineTodo, note: '  优先查振镜温漂  ' })
+  assert.equal(multiWithNote, '完成激光标定\n- [ ] 检查光路\n- [ ] 记录温漂\n\n补充说明：优先查振镜温漂')
+  assert.equal(multiWithNote.split('完成激光标定').length - 1, 1)
+  assert.ok(!multiWithNote.includes('Todo:'))
+  assert.ok(!multiWithNote.includes('focus-todo done'))
+  assert.ok(!multiWithNote.includes('分类：'))
+  assert.ok(!multiWithNote.includes('优先级：'))
 })
 
 test('parseBotChats, extractSendMeta, and matchNewBotChat resolve new chats reliably', () => {

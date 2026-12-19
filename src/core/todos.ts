@@ -92,7 +92,8 @@ export function parseBotChat(value: unknown): BotChatLink | undefined {
     ...(title ? { title } : {}),
     sentAt,
     ...(server ? { server } : {}),
-    ...(messageId ? { messageId } : {})
+    ...(messageId ? { messageId } : {}),
+    ...(raw.autoBindSuppressed === true ? { autoBindSuppressed: true } : {})
   }
 }
 
