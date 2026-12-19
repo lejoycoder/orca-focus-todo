@@ -119,6 +119,7 @@ button:disabled {
 
 .header {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px 10px 8px var(--pad);
   border-bottom: 1px solid var(--line);
@@ -494,6 +495,7 @@ button:disabled {
 
 .toolbar {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 8px var(--pad) 2px;
 }
@@ -591,6 +593,7 @@ button:disabled {
 
 .form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -748,6 +751,7 @@ button:disabled {
    next, with its priority as a coloured bar down the left side. */
 .rows {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin: 0;
   padding: 10px;
@@ -760,6 +764,8 @@ button:disabled {
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 0 6px;
+  min-width: 0;
+  max-width: 100%;
   padding: 11px 8px 11px 15px;
   border: 1px solid var(--edge);
   border-radius: 10px;
@@ -882,6 +888,7 @@ button:disabled {
 .row-main {
   flex: 1 1 0;
   min-width: 0;
+  max-width: 100%;
   /* Holds the floated buttons, however short the text. */
   display: flow-root;
 }
@@ -920,6 +927,8 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 10px;
+  min-width: 0;
+  max-width: 100%;
   margin-top: 7px;
   font-size: 11.5px;
   color: var(--dim);
@@ -931,6 +940,7 @@ button:disabled {
   gap: 4px;
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
 }
 
 .meta-item .icon {
@@ -1033,6 +1043,7 @@ html.light .cc-violet { --pc: #6a4ce2; }
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin: 2px 2px -2px;
   font-size: 11px;
   font-weight: 600;
@@ -1114,6 +1125,7 @@ html.light .cc-violet { --pc: #6a4ce2; }
 
 .choices {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   max-height: 220px;
   overflow-y: auto;
@@ -1124,6 +1136,8 @@ html.light .cc-violet { --pc: #6a4ce2; }
   align-items: center;
   gap: 9px;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   padding: 6px 8px;
   border-radius: 7px;
   text-align: left;
@@ -1150,6 +1164,8 @@ html.light .cc-violet { --pc: #6a4ce2; }
 /* --- task text --- */
 
 .md {
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 
@@ -1214,7 +1230,13 @@ html.light .cc-violet { --pc: #6a4ce2; }
   display: flex;
   align-items: flex-start;
   gap: 7px;
+  min-width: 0;
   cursor: pointer;
+}
+
+.md li.task label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .md li.task input {
@@ -1259,6 +1281,7 @@ html.light .cc-violet { --pc: #6a4ce2; }
 }
 
 .md pre {
+  max-width: 100%;
   padding: 8px 10px;
   border-radius: 7px;
   background: var(--subtle-strong);
@@ -1396,6 +1419,9 @@ html.light .cc-violet { --pc: #6a4ce2; }
 .chip {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   height: 18px;
   padding: 0 7px;
   border-radius: 999px;
@@ -1458,6 +1484,9 @@ html.light .cc-violet { --pc: #6a4ce2; }
   border-radius: 7px;
   background: var(--subtle);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 4px;
 }
 
@@ -1479,6 +1508,7 @@ html.light .cc-violet { --pc: #6a4ce2; }
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
   font-size: 11.5px;
 }
 
@@ -1487,6 +1517,8 @@ html.light .cc-violet { --pc: #6a4ce2; }
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   margin: -2px 0 -2px -4px;
   padding: 2px 4px;
   border-radius: 5px;
@@ -1553,6 +1585,10 @@ html.light .cc-violet { --pc: #6a4ce2; }
 
 .bot-ref {
   flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 0 5px;
   border: 1px solid var(--edge);
   border-radius: 5px;
@@ -1695,6 +1731,8 @@ html.light .cc-violet { --pc: #6a4ce2; }
   gap: 6px;
   width: 100%;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 5px 6px;
   border-radius: 6px;
   text-align: left;
@@ -1738,6 +1776,8 @@ html.light .cc-violet { --pc: #6a4ce2; }
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   font-size: 12px;
 }
 
@@ -1999,6 +2039,7 @@ body.is-dragging .cat-pill[data-drop-list] {
 .cat-group-head,
 .done-group-head {
   list-style: none;
+  min-width: 0;
   margin-top: 6px;
 }
 
@@ -2132,6 +2173,8 @@ body.is-dragging .cat-pill[data-drop-list] {
 
 .bot-chat-strip {
   margin-top: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .bot-chat-link {
@@ -2140,6 +2183,7 @@ body.is-dragging .cat-pill[data-drop-list] {
   gap: 6px;
   max-width: 100%;
   min-width: 0;
+  overflow: hidden;
   min-height: 26px;
   padding: 3px 9px 3px 8px;
   border: 1px solid color-mix(in srgb, var(--medium) 38%, var(--edge));
@@ -2155,6 +2199,7 @@ body.is-dragging .cat-pill[data-drop-list] {
 }
 
 .bot-chat-label {
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -2194,6 +2239,8 @@ body.is-dragging .cat-pill[data-drop-list] {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   font-size: 12px;
 }
 
@@ -2201,7 +2248,9 @@ body.is-dragging .cat-pill[data-drop-list] {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   max-width: 100%;
+  overflow: hidden;
   padding: 2px 8px;
   border: 1px solid var(--edge-strong);
   border-radius: 999px;
@@ -2228,7 +2277,9 @@ body.is-dragging .cat-pill[data-drop-list] {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   max-width: 100%;
+  overflow: hidden;
 }
 
 .send-empty {
@@ -2238,6 +2289,7 @@ body.is-dragging .cat-pill[data-drop-list] {
 
 .send-mode-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   min-width: 0;
 }
@@ -2280,6 +2332,8 @@ body.is-dragging .cat-pill[data-drop-list] {
   align-items: center;
   gap: 5px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 0 2px;
   font-size: 11.5px;
   color: var(--dim);

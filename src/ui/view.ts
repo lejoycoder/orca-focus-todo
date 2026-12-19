@@ -467,7 +467,7 @@ export function taskForm(state: UiState, form: TaskForm, scope: 'add' | 'edit'):
     ? `<div class="form-bot-row">
         ${statusBadge(form.botItem.status)}
         <span class="bot-ref-plain">${e(form.botItem.botName)} #${form.botItem.itemNumber}</span>
-        ${form.botItem.title ? `<span class="grow truncate muted">${e(form.botItem.title)}</span>` : '<span class="grow"></span>'}
+        ${form.botItem.title ? `<span class="grow truncate muted" title="${e(form.botItem.title)}">${e(form.botItem.title)}</span>` : '<span class="grow"></span>'}
         <button class="text-button" type="button" data-act="form-bind-toggle" data-scope="${scope}">Change</button>
         <button class="icon-button tiny-btn" type="button" data-act="form-bind-clear" data-scope="${scope}" title="Unbind Bot Item" aria-label="Unbind Bot Item">${icon('close')}</button>
       </div>`
@@ -712,7 +712,7 @@ function sendBubble(state: UiState, todo: Todo, send: SendState): string {
           <button class="send-mode-btn${isExisting ? ' active' : ''}" type="button" role="radio" aria-checked="${isExisting}" data-act="send-mode" data-id="${e(todo.id)}" data-value="existing" ${send.sending ? 'disabled' : ''}>续发当前对话</button>
           <button class="send-mode-btn${!isExisting ? ' active' : ''}" type="button" role="radio" aria-checked="${!isExisting}" data-act="send-mode" data-id="${e(todo.id)}" data-value="new" ${send.sending ? 'disabled' : ''}>另开新聊天</button>
         </div>
-        ${isExisting ? `<div class="send-chat-summary" title="${e(boundChatTitle)}">${icon('chat')}<span class="truncate">${e(boundChatTitle)}</span></div>` : ''}
+        ${isExisting ? `<div class="send-chat-summary" title="${e(boundChatTitle)}">${icon('chat')}<span class="grow truncate">${e(boundChatTitle)}</span></div>` : ''}
       </div>`
     : ''
 
@@ -769,13 +769,25 @@ function isBotChatCoveredByItem(todo: Todo): boolean {
   return sameBot && (Boolean(item.chatId) || !chat.chatId)
 }
 
+export const CHAT_TITLE_PREVIEW_CHARS = 12
+
+/** Truncates a Bot chat title to its leading characters for compact card display. */
+export function truncateChatTitle(title: string, maxChars = CHAT_TITLE_PREVIEW_CHARS): string {
+  const normalized = title.trim().replace(/\s+/g, ' ')
+  const chars = Array.from(normalized)
+  if (chars.length <= maxChars) {
+    return normalized
+  }
+  return `${chars.slice(0, maxChars).join('').trimEnd()}…`
+}
+
 function botChatStrip(todo: Todo): string {
   const chat = todo.botChat
   if (!chat || isBotChatCoveredByItem(todo)) {
     return ''
   }
   const chatTitle = chat.title?.trim()
-  const suffix = chatTitle || '新聊天'
+  const suffix = chatTitle ? truncateChatTitle(chatTitle) : '新聊天'
   const label = chat.server ? `${chat.botName} (${chat.server}) · ${suffix}` : `${chat.botName} · ${suffix}`
   const tip = chat.server
     ? `远程 Bot ${chat.botName}（${chat.server}）${chatTitle ? `：${chatTitle}` : '新聊天'}`
@@ -839,7 +851,7 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
     todo.bot
       ? `<span class="meta-item bot-chip" title="绑定 Bot：${e(botDisplayLabel(todo.bot))}">${icon('bot')}<span class="truncate">${e(todo.bot.name)}${todo.bot.server ? `<span class="bot-server"> · ${e(todo.bot.server)}</span>` : ''}</span></span>`
       : '',
-    ...(todo.tags ?? []).map((tag) => `<button class="chip" type="button" data-act="tag" data-value="${e(tag)}" title="Show only #${e(tag)}">#${e(tag)}</button>`),
+    ...(todo.tags ?? []).map((tag) => `<button class="chip" type="button" data-act="tag" data-value="${e(tag)}" title="Show only #${e(tag)}"><span class="truncate">#${e(tag)}</span></button>`),
     ...linksOf(todo.text).map(
       (link) =>
         `<button class="chip link-chip" type="button" data-act="link" data-href="${e(link.href)}" data-tip="Open ${e(link.href)}">${icon(LINK_ICONS[link.kind])}<span class="truncate">${e(link.label)}</span></button>`
