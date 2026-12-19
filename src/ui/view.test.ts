@@ -397,6 +397,31 @@ test('card send icon uses dynamic tooltips, row menu removes Move up/down and ad
   assert.ok(newModeHtml.includes('data-act="send-mode" data-id="with-chat-title" data-value="new"'))
   assert.ok(newModeHtml.includes('发完立即跳到新聊天'))
   assert.ok(newModeHtml.includes('>发送 ✈</button>'))
+
+  // Historical same-named Bot with mismatched todo.bot.id vs botChat.botId keeps tooltip and send bubble in sync.
+  const legacyTodo: Todo = {
+    id: 'legacy-id-mismatch',
+    text: '历史同名不同 ID',
+    done: false,
+    createdAt: NOW,
+    bot: { name: '小星', id: 'b-star-new' },
+    botChat: { botName: '小星', botId: 'b-star-old', chatId: 'c-old-inst', title: '旧实例对话', sentAt: NOW }
+  }
+  const legacyBubble = list(
+    stateOf({
+      todos: [legacyTodo],
+      row: {
+        kind: 'send',
+        id: 'legacy-id-mismatch',
+        send: startSendBubble(legacyTodo, availableBots, { sendOpenAfter: true })
+      }
+    }),
+    NOW
+  )
+  assert.ok(legacyBubble.includes('title="续发到 小星 · 旧实例对话"'))
+  assert.ok(legacyBubble.includes('data-act="send-mode" data-id="legacy-id-mismatch" data-value="existing"'))
+  assert.ok(legacyBubble.includes('发完立即跳到该对话'))
+  assert.ok(legacyBubble.includes('>续发 ✈</button>'))
 })
 
 test('Bot Chat binding picker renders local bot filter pills, search box, Home badge, activity age, and remote bot hint', () => {

@@ -70,6 +70,20 @@ export function parseBot(value: unknown): BotBinding | undefined {
   }
 }
 
+/** Whether two local Bot references identify the same Bot (`id` when both present, else case-insensitive name). */
+export function sameLocalBot(
+  a: { name: string; id?: string; server?: string },
+  b: { name: string; id?: string; server?: string }
+): boolean {
+  if (a.server || b.server) {
+    return false
+  }
+  if (a.id && b.id) {
+    return a.id === b.id
+  }
+  return a.name.toLowerCase() === b.name.toLowerCase()
+}
+
 export function parseBotChat(value: unknown): BotChatLink | undefined {
   if (!value || typeof value !== 'object') {
     return undefined

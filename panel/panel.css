@@ -2088,12 +2088,6 @@ body.is-dragging .cat-pill[data-drop-list] {
   font-size: 11.5px;
 }
 
-.row-actions .send-trigger.active {
-  opacity: 1;
-  background: var(--subtle-strong);
-  color: var(--orca-foreground);
-}
-
 .bind-chat-hint {
   font-size: 11.5px;
   line-height: 1.4;

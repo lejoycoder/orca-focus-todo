@@ -11,6 +11,7 @@ import {
   parseBot,
   parseBotItem,
   priorityOf,
+  sameLocalBot,
   sortByPriority,
   tagsOf,
   withDone
@@ -233,13 +234,22 @@ export interface SendState {
 /** Whether `todo` has a local bound chat that `bot` can continue sending into. */
 export function canContinueTodoChat(todo: Todo, bot?: BotBinding): boolean {
   const chat = todo.botChat
-  if (!chat?.chatId || chat.server || !bot || bot.server) {
+  if (!chat?.chatId || chat.server || !bot) {
     return false
   }
-  if (chat.botId && bot.id) {
-    return chat.botId === bot.id
+  return sameLocalBot(bot, { name: chat.botName, id: chat.botId })
+}
+
+/** Resolves the default locked Bot target for sending a to-do (matching `canContinueTodoChat` identity rules). */
+export function initialSendBot(todo: Todo): BotBinding | undefined {
+  const localChat = todo.botChat?.chatId && !todo.botChat.server ? todo.botChat : undefined
+  if (localChat) {
+    const chatBot: BotBinding = { name: localChat.botName, ...(localChat.botId ? { id: localChat.botId } : {}) }
+    return todo.bot && sameLocalBot(todo.bot, chatBot)
+      ? { ...todo.bot, ...(todo.bot.id ? {} : localChat.botId ? { id: localChat.botId } : {}) }
+      : chatBot
   }
-  return chat.botName.toLowerCase() === bot.name.toLowerCase()
+  return todo.bot
 }
 
 export function startSendBubble(
@@ -247,26 +257,12 @@ export function startSendBubble(
   availableBots: readonly AvailableBot[],
   prefs: Pick<Prefs, 'sendOpenAfter' | 'lastSendBot'>
 ): SendState {
-  const localChat = todo.botChat?.chatId && !todo.botChat.server ? todo.botChat : undefined
-  if (localChat) {
-    const bot: BotBinding =
-      todo.bot && !todo.bot.server && todo.bot.name.toLowerCase() === localChat.botName.toLowerCase()
-        ? { ...todo.bot, ...(todo.bot.id ? {} : localChat.botId ? { id: localChat.botId } : {}) }
-        : { name: localChat.botName, ...(localChat.botId ? { id: localChat.botId } : {}) }
+  const lockedBot = initialSendBot(todo)
+  if (lockedBot) {
     return {
-      bot,
+      bot: lockedBot,
       picking: false,
-      mode: 'existing',
-      note: '',
-      openAfterSend: prefs.sendOpenAfter,
-      sending: false
-    }
-  }
-  if (todo.bot) {
-    return {
-      bot: todo.bot,
-      picking: false,
-      mode: 'new',
+      mode: canContinueTodoChat(todo, lockedBot) ? 'existing' : 'new',
       note: '',
       openAfterSend: prefs.sendOpenAfter,
       sending: false
@@ -543,10 +539,7 @@ function botItemMatchesLocalChat(botItem: BotItemBinding, botChat: BotChatLink):
   if (botItem.chatId && botChat.chatId) {
     return botItem.chatId === botChat.chatId
   }
-  if (botItem.botId && botChat.botId) {
-    return botItem.botId === botChat.botId
-  }
-  return botItem.botName.toLowerCase() === botChat.botName.toLowerCase()
+  return sameLocalBot({ name: botItem.botName, id: botItem.botId }, { name: botChat.botName, id: botChat.botId })
 }
 
 export function unbindTodoItem(todos: readonly Todo[], id: string): Todo[] {
@@ -607,7 +600,20 @@ export function bindTodoChat(todos: readonly Todo[], id: string, chat: BotChatIn
     name: chat.botName,
     ...(chat.botId ? { id: chat.botId } : {})
   }
-  return todos.map((todo) => (todo.id === id ? { ...todo, bot, botChat } : todo))
+  return todos.map((todo) => {
+    if (todo.id !== id) {
+      return todo
+    }
+    const keepBotItem =
+      todo.botItem !== undefined &&
+      todo.botItem.chatId === chat.id &&
+      sameLocalBot({ name: todo.botItem.botName, id: todo.botItem.botId }, bot)
+    if (keepBotItem || !todo.botItem) {
+      return { ...todo, bot, botChat }
+    }
+    const { botItem: _staleBotItem, ...rest } = todo
+    return { ...rest, bot, botChat }
+  })
 }
 
 export function unbindTodoChat(todos: readonly Todo[], id: string): Todo[] {
@@ -623,26 +629,21 @@ export function unbindTodoChat(todos: readonly Todo[], id: string): Todo[] {
 export function filterBotChats(chats: readonly BotChatInfo[], bindChat: BindChatState): BotChatInfo[] {
   const botFilter = bindChat.bot.trim().toLowerCase()
   const query = bindChat.query.trim().toLowerCase()
-  return chats
-    .filter((chat) => {
-      if (chat.closed === true) {
-        return false
-      }
-      if (botFilter && chat.botName.toLowerCase() !== botFilter) {
-        return false
-      }
-      if (!query) {
-        return true
-      }
-      return (
-        (chat.title ?? '').toLowerCase().includes(query) ||
-        chat.botName.toLowerCase().includes(query) ||
-        (chat.lastAsked ?? '').toLowerCase().includes(query) ||
-        chat.id.toLowerCase().includes(query) ||
-        (chat.home === true && 'home'.includes(query))
-      )
-    })
-    .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.botName.localeCompare(b.botName))
+  return chats.filter((chat) => {
+    if (botFilter && chat.botName.toLowerCase() !== botFilter) {
+      return false
+    }
+    if (!query) {
+      return true
+    }
+    return (
+      (chat.title ?? '').toLowerCase().includes(query) ||
+      chat.botName.toLowerCase().includes(query) ||
+      (chat.lastAsked ?? '').toLowerCase().includes(query) ||
+      chat.id.toLowerCase().includes(query) ||
+      (chat.home === true && 'home'.includes(query))
+    )
+  })
 }
 
 // --- the task list -------------------------------------------------------------------------

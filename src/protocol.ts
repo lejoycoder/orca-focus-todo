@@ -83,10 +83,10 @@ declare module 'orca' {
     'botItems.refresh': { output: Outcome<BotItemsCatalog> }
     /** Opens a bound Bot Item's chat tab (or falls back to the Bot's Home workspace). */
     'botItems.open': { input: OpenBotItemInput; output: Outcome<{ target: 'chat' | 'workspace' }> }
-    /** Sends a to-do to a Bot in a brand-new chat (Scheme B), writes back `botChat` (and `bot` if unbound), and optionally opens it. */
+    /** Sends a to-do to a Bot (continuing a bound local chat or starting a new chat), updates `botChat` (and `bot` if unbound), and optionally opens it. */
     'botChat.send': {
       input: SendToBotInput
-      output: Outcome<{ botChat: BotChatLink; opened: 'chat' | 'workspace' | 'remote' | 'skipped'; message: string }>
+      output: Outcome<{ botChat?: BotChatLink; opened: 'chat' | 'workspace' | 'remote' | 'skipped'; message: string }>
     }
     /** Opens a Scheme B `botChat` backlink (or returns friendly remote info for paired remote bots). */
     'botChat.open': {

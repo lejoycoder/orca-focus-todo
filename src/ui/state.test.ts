@@ -239,14 +239,32 @@ test('startSendBubble defaults to existing mode for bound local chat, supports t
     botChat: { botName: '副机管家', botId: 'b-remote', chatId: 'c-r1', server: 'office-laptop', sentAt: 20 }
   }
   assert.equal(startSendBubble(withRemoteChat, availableBots, { sendOpenAfter: true }).mode, 'new')
+
+  // Historical data with same-named Bot whose todo.bot.id differs from botChat.botId stays consistent across
+  // startSendBubble, canContinueTodoChat, and actual send mode (never mode='existing' with canContinue=false).
+  const legacyIdMismatch: Todo = {
+    id: 'legacy-mismatch',
+    text: '历史同名不同 ID',
+    done: false,
+    createdAt: 10,
+    bot: { name: '小星', id: 'b-star-new' },
+    botChat: { botName: '小星', botId: 'b-star-old', chatId: 'c-legacy-1', title: '旧实例对话', sentAt: 20 }
+  }
+  const legacySend = startSendBubble(legacyIdMismatch, availableBots, { sendOpenAfter: true })
+  assert.equal(legacySend.mode, 'existing')
+  assert.deepEqual(legacySend.bot, { name: '小星', id: 'b-star-old' })
+  assert.equal(canContinueTodoChat(legacyIdMismatch, legacySend.bot), true)
+  // Switching to the different-id Bot forces mode='new' consistently.
+  const switchedToNewId = setSendBubbleBot(legacyIdMismatch, legacySend, { name: '小星', id: 'b-star-new' })
+  assert.equal(canContinueTodoChat(legacyIdMismatch, switchedToNewId.bot), false)
+  assert.equal(switchedToNewId.mode, 'new')
 })
 
 test('bindTodoChat syncs todo.bot and clears autoBindSuppressed; unbindTodoChat keeps todo.bot and todo.botItem; filterBotChats filters active chats', () => {
   const chats: BotChatInfo[] = [
     { id: 'c-star-2', botId: 'b-star', botName: '小星', title: '激光切割样本匹配', lastActivityAt: 500, home: false },
-    { id: 'c-star-home', botId: 'b-star', botName: '小星', title: 'Home', lastActivityAt: 300, home: true },
     { id: 'c-ceo-1', botId: 'b-ceo', botName: 'CEO', title: 'Focus Todo PR #8', lastActivityAt: 400, home: false },
-    { id: 'c-closed', botId: 'b-star', botName: '小星', title: '已关闭旧聊', lastActivityAt: 999, closed: true }
+    { id: 'c-star-home', botId: 'b-star', botName: '小星', title: 'Home', lastActivityAt: 300, home: true }
   ]
 
   // startBindChat defaults to bound local bot, never remote bot.
@@ -261,7 +279,7 @@ test('bindTodoChat syncs todo.bot and clears autoBindSuppressed; unbindTodoChat 
     { bot: '', query: '' }
   )
 
-  // filterBotChats drops closed chats, filters by bot and query, and preserves recency order.
+  // filterBotChats filters Worker-normalized active chats by bot and query while preserving input order.
   assert.deepEqual(
     filterBotChats(chats, { bot: '', query: '' }).map((c) => c.id),
     ['c-star-2', 'c-ceo-1', 'c-star-home']
@@ -279,7 +297,7 @@ test('bindTodoChat syncs todo.bot and clears autoBindSuppressed; unbindTodoChat 
     ['c-star-home']
   )
 
-  // bindTodoChat writes botChat (clearing autoBindSuppressed) AND syncs todo.bot.
+  // bindTodoChat writes botChat (clearing autoBindSuppressed), syncs todo.bot, and clears stale botItem from another chat/bot.
   const baseTodos: Todo[] = [
     {
       id: 't1',
@@ -288,7 +306,7 @@ test('bindTodoChat syncs todo.bot and clears autoBindSuppressed; unbindTodoChat 
       createdAt: 10,
       bot: { name: 'CEO', id: 'b-ceo' },
       botChat: { botName: 'CEO', botId: 'b-ceo', chatId: 'c-old', sentAt: 10, autoBindSuppressed: true },
-      botItem: { botName: 'CEO', itemNumber: 290, status: 'in_progress' }
+      botItem: { botName: 'CEO', botId: 'b-ceo', itemNumber: 290, chatId: 'c-old', status: 'in_progress' }
     }
   ]
   const bound = bindTodoChat(baseTodos, 't1', chats[0], 1234)
@@ -301,12 +319,33 @@ test('bindTodoChat syncs todo.bot and clears autoBindSuppressed; unbindTodoChat 
     sentAt: 1234
   })
   assert.deepEqual(bound[0].bot, { name: '小星', id: 'b-star' })
+  assert.equal(bound[0].botItem, undefined)
+
+  // Rebinding to the SAME chat & bot preserves a matching botItem; switching to a different chat on the same bot clears it.
+  const withMatchingItem: Todo[] = [
+    {
+      ...bound[0],
+      botItem: { botName: '小星', botId: 'b-star', itemNumber: 42, chatId: 'c-star-2', status: 'in_progress' }
+    }
+  ]
+  const reboundSame = bindTodoChat(withMatchingItem, 't1', chats[0], 2000)
+  assert.deepEqual(reboundSame[0].botItem, withMatchingItem[0].botItem)
+
+  const reboundDifferentSameBot = bindTodoChat(withMatchingItem, 't1', chats[2], 2100)
+  assert.equal(reboundDifferentSameBot[0].botChat?.chatId, 'c-star-home')
+  assert.equal(reboundDifferentSameBot[0].botItem, undefined)
 
   // unbindTodoChat removes ONLY todo.botChat, keeping todo.bot and todo.botItem untouched.
-  const unbound = unbindTodoChat(bound, 't1')
+  const unbound = unbindTodoChat(withMatchingItem, 't1')
   assert.equal(unbound[0].botChat, undefined)
   assert.deepEqual(unbound[0].bot, { name: '小星', id: 'b-star' })
-  assert.deepEqual(unbound[0].botItem, { botName: 'CEO', itemNumber: 290, status: 'in_progress' })
+  assert.deepEqual(unbound[0].botItem, {
+    botName: '小星',
+    botId: 'b-star',
+    itemNumber: 42,
+    chatId: 'c-star-2',
+    status: 'in_progress'
+  })
 })
 
 test('binds and unbinds Bot Items on a to-do and filters picker items by bot, query and open/closed', () => {

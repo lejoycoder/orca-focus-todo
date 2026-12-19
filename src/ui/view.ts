@@ -14,6 +14,7 @@ import {
   needsYou,
   PRIORITY_LABELS,
   priorityOf,
+  sameLocalBot,
   tagsOf,
   taskProgress,
   titleOf
@@ -33,6 +34,7 @@ import {
   filterBotItems,
   filterBots,
   groupedVisibleTodos,
+  initialSendBot,
   inView,
   isDoneExpanded,
   isFiltered,
@@ -609,7 +611,7 @@ function botChatPicker(state: UiState, todo: Todo, bindChat: BindChatState, now:
           todo.botChat !== undefined &&
           !todo.botChat.server &&
           todo.botChat.chatId === chat.id &&
-          todo.botChat.botName.toLowerCase() === chat.botName.toLowerCase()
+          sameLocalBot({ name: todo.botChat.botName, id: todo.botChat.botId }, { name: chat.botName, id: chat.botId })
         const displayTitle = chat.title?.trim() || (chat.home ? 'Home' : chat.id)
         const redundantHomeTitle = chat.home === true && displayTitle.toLowerCase() === 'home'
         const age = chat.lastActivityAt !== undefined ? `<span class="chat-age">${e(ageOf(chat.lastActivityAt, now))}</span>` : ''
@@ -763,10 +765,7 @@ function isBotChatCoveredByItem(todo: Todo): boolean {
   if (item.chatId && chat.chatId) {
     return item.chatId === chat.chatId
   }
-  const sameBot =
-    item.botId && chat.botId
-      ? item.botId === chat.botId
-      : item.botName.toLowerCase() === chat.botName.toLowerCase()
+  const sameBot = sameLocalBot({ name: item.botName, id: item.botId }, { name: chat.botName, id: chat.botId })
   return sameBot && (Boolean(item.chatId) || !chat.chatId)
 }
 
@@ -793,13 +792,13 @@ function botChatStrip(todo: Todo): string {
 }
 
 function sendTooltipOf(todo: Todo): string {
-  const chat = todo.botChat
-  if (chat?.chatId && !chat.server) {
-    const chatTitle = chat.title?.trim()
-    return chatTitle ? `续发到 ${chat.botName} · ${chatTitle}` : `续发到 ${chat.botName} 对话`
+  const target = initialSendBot(todo)
+  if (target && canContinueTodoChat(todo, target) && todo.botChat) {
+    const chatTitle = todo.botChat.title?.trim()
+    return chatTitle ? `续发到 ${todo.botChat.botName} · ${chatTitle}` : `续发到 ${todo.botChat.botName} 对话`
   }
-  if (todo.bot) {
-    return `发给 ${todo.bot.name}`
+  if (target) {
+    return `发给 ${target.name}`
   }
   return '发给 Bot'
 }

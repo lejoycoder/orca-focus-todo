@@ -1,7 +1,7 @@
 // Fetches Orca local bots and their items via the `orca` CLI JSON interface, and applies live
 // status updates to bound to-dos. Remote paired-server bots (with a `server` field) are skipped
 // so an offline peer machine never stalls local polling.
-import { titleOf, withDone } from '../core/todos.ts'
+import { sameLocalBot, titleOf, withDone } from '../core/todos.ts'
 import { BOT_ITEM_STATUSES, type BotChatLink, type BotItemBinding, type BotItemStatus, type Todo } from '../core/types.ts'
 import type { OrcaCli } from './cli.ts'
 
@@ -477,11 +477,7 @@ const AUTO_BIND_STATUS_RANK: Record<BotItemStatus, number> = {
 function pickAutoBindItem(candidates: readonly BotItemInfo[], botChat: BotChatLink): BotItemInfo | undefined {
   let best: BotItemInfo | undefined
   for (const item of candidates) {
-    const sameBot =
-      botChat.botId && item.botId
-        ? item.botId === botChat.botId
-        : item.botName.toLowerCase() === botChat.botName.toLowerCase()
-    if (!sameBot) {
+    if (!sameLocalBot({ name: item.botName, id: item.botId }, { name: botChat.botName, id: botChat.botId, server: botChat.server })) {
       continue
     }
     if (!best) {

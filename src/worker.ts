@@ -15,7 +15,7 @@ import {
   storeSignature,
   type FocusTodoStore
 } from './core/store.ts'
-import { dayOf, parseBot, parseTodos, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
+import { dayOf, parseBot, parseTodos, sameLocalBot, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
 import { PREFS_KEY, TODOS_KEY, type BotChatLink, type Todo } from './core/types.ts'
 import type { BotChatsCatalog, BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
 import {
@@ -809,18 +809,22 @@ function start(
         )
         const resolvedBotId = cleanBot.id ?? cachedBot?.id
         const server = cleanBot.server
+        const boundBot = {
+          name: cleanBot.name,
+          ...(resolvedBotId ? { id: resolvedBotId } : {}),
+          ...(server ? { server } : {})
+        }
         const requestedTargetChatId =
           typeof input?.targetChatId === 'string' && input.targetChatId.trim() ? input.targetChatId.trim() : ''
         const isExistingMode = input?.mode === 'existing' || (input?.mode === undefined && Boolean(requestedTargetChatId))
+        const matchesSnapshotChat = Boolean(
+          todo.botChat?.chatId &&
+          !todo.botChat.server &&
+          sameLocalBot(boundBot, { name: todo.botChat.botName, id: todo.botChat.botId })
+        )
         const existingChatId =
           isExistingMode
-            ? requestedTargetChatId ||
-              (todo.botChat &&
-              !todo.botChat.server &&
-              todo.botChat.botName.toLowerCase() === cleanBot.name.toLowerCase() &&
-              todo.botChat.chatId
-                ? todo.botChat.chatId
-                : '')
+            ? requestedTargetChatId || (matchesSnapshotChat ? todo.botChat!.chatId! : '')
             : ''
         if (isExistingMode && server) {
           throw new Error('远程 Bot 暂不支持续发到指定本地对话，请切换到「另开新聊天」。')
@@ -883,10 +887,8 @@ function start(
         }
 
         const meta = extractSendMeta(sendRaw)
-        const prevChat = todo.botChat
-        const sameExistingChat = isExistingMode && prevChat && !prevChat.server && prevChat.chatId === existingChatId
         let chatId = isExistingMode ? existingChatId : meta.chatId
-        let chatTitle = isExistingMode ? ((sameExistingChat ? prevChat.title : undefined) ?? meta.title) : meta.title
+        let chatTitle = meta.title
 
         // For local bots in new-chat mode, if `--full --json` did not include chatId directly, match via `bot chats`.
         if (!server && !isExistingMode && !chatId) {
@@ -911,36 +913,88 @@ function start(
           }
         }
 
-        const preservedMessageId = meta.messageId ?? (sameExistingChat ? prevChat.messageId : undefined)
-        const botChat: BotChatLink = {
-          botName: cleanBot.name,
-          ...(resolvedBotId ? { botId: resolvedBotId } : sameExistingChat && prevChat.botId ? { botId: prevChat.botId } : {}),
-          ...(chatId ? { chatId } : {}),
-          ...(chatTitle ? { title: chatTitle } : {}),
-          sentAt: Date.now(),
-          ...(server ? { server } : {}),
-          ...(preservedMessageId ? { messageId: preservedMessageId } : {}),
-          ...(sameExistingChat && prevChat.autoBindSuppressed ? { autoBindSuppressed: true } : {})
-        }
+        let committedBotChat: BotChatLink | undefined
+        if (isExistingMode) {
+          let stillBoundToTarget = false
+          let todoExists = false
+          await changeTodos((current) => {
+            const live = current.find((item) => item.id === todoId)
+            if (!live) {
+              return current
+            }
+            todoExists = true
+            const liveChat = live.botChat
+            const matchesLiveTarget = Boolean(
+              liveChat &&
+              !liveChat.server &&
+              liveChat.chatId === existingChatId &&
+              sameLocalBot(boundBot, { name: liveChat.botName, id: liveChat.botId })
+            )
+            if (!matchesLiveTarget || !liveChat) {
+              committedBotChat = liveChat
+              return current
+            }
+            stillBoundToTarget = true
+            const updatedTitle = liveChat.title ?? meta.title
+            const updatedMessageId = meta.messageId ?? liveChat.messageId
+            const updatedChat: BotChatLink = {
+              botName: liveChat.botName,
+              ...(resolvedBotId ? { botId: resolvedBotId } : liveChat.botId ? { botId: liveChat.botId } : {}),
+              chatId: existingChatId,
+              ...(updatedTitle ? { title: updatedTitle } : {}),
+              sentAt: Date.now(),
+              ...(updatedMessageId ? { messageId: updatedMessageId } : {}),
+              ...(liveChat.autoBindSuppressed ? { autoBindSuppressed: true } : {})
+            }
+            committedBotChat = updatedChat
+            return current.map((item) =>
+              item.id === todoId
+                ? {
+                    ...item,
+                    ...(item.bot ? {} : { bot: boundBot }),
+                    botChat: updatedChat
+                  }
+                : item
+            )
+          })
 
-        const boundBot = {
-          name: cleanBot.name,
-          ...(resolvedBotId ? { id: resolvedBotId } : {}),
-          ...(server ? { server } : {})
-        }
-
-        await changeTodos((current) =>
-          current.map((item) =>
-            item.id === todoId
-              ? {
-                  ...item,
-                  // Auto-write `todo.bot` when the task was unbound; keep existing binding on temporary switch.
-                  ...(item.bot ? {} : { bot: boundBot }),
-                  botChat
-                }
-              : item
+          if (!stillBoundToTarget) {
+            return {
+              ...(committedBotChat ? { botChat: committedBotChat } : {}),
+              opened: 'skipped' as const,
+              message: !todoExists
+                ? `已续发到 ${cleanBot.name} 对话`
+                : committedBotChat
+                  ? `已续发到 ${cleanBot.name} 对话（当前待办已换绑到其他对话，未自动跳转）`
+                  : `已续发到 ${cleanBot.name} 对话（当前待办已解绑，未自动跳转）`
+            }
+          }
+        } else {
+          const freshBotChat: BotChatLink = {
+            botName: cleanBot.name,
+            ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+            ...(chatId ? { chatId } : {}),
+            ...(chatTitle ? { title: chatTitle } : {}),
+            sentAt: Date.now(),
+            ...(server ? { server } : {}),
+            ...(meta.messageId ? { messageId: meta.messageId } : {})
+          }
+          committedBotChat = freshBotChat
+          await changeTodos((current) =>
+            current.map((item) =>
+              item.id === todoId
+                ? {
+                    ...item,
+                    // Auto-write `todo.bot` when the task was unbound; keep existing binding on temporary switch.
+                    ...(item.bot ? {} : { bot: boundBot }),
+                    botChat: freshBotChat
+                  }
+                : item
+            )
           )
-        )
+        }
+
+        const botChat = committedBotChat!
 
         if (server) {
           return {
@@ -953,7 +1007,7 @@ function start(
         if (openAfterSend) {
           const opened = await openBotChatTarget({
             botName: cleanBot.name,
-            botId: resolvedBotId,
+            botId: resolvedBotId ?? botChat.botId,
             chatId,
             label: isExistingMode ? `${cleanBot.name} 对话` : `${cleanBot.name} 新聊天`
           })
