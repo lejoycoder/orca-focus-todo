@@ -13,7 +13,7 @@ import {
   startSendBubble,
   type UiState
 } from './state.ts'
-import { ageOf, composer, filterPopover, header, isLong, list, listsPopover, slashMenu, toast } from './view.ts'
+import { ageOf, composer, filterPopover, header, isLong, list, listsPopover, slashMenu, toast, truncateChatTitle } from './view.ts'
 
 const NOW = 10 * 24 * 60 * 60_000
 const minutes = (n: number) => NOW - n * 60_000
@@ -838,4 +838,98 @@ test('全部 view renders Needs you pinned above collapsible category groups wit
   // Bottom Done section keeps its own done count.
   assert.ok(html.includes('<span class="cat-group-title">已完成</span>'))
   assert.ok(html.includes('data-id="done1"'))
+})
+
+test('truncateChatTitle keeps short titles intact and truncates long Chinese, unbroken English, and emoji titles cleanly', () => {
+  // Short titles and exact boundary titles are not truncated.
+  assert.equal(truncateChatTitle('短标题'), '短标题')
+  assert.equal(truncateChatTitle('激光切割样本匹配'), '激光切割样本匹配')
+  assert.equal(truncateChatTitle('正好十二个字符的对话标题'), '正好十二个字符的对话标题')
+  assert.equal(truncateChatTitle('  带首尾空格  '), '带首尾空格')
+
+  // Overlong Chinese title keeps the leading 12 characters + ellipsis.
+  assert.equal(
+    truncateChatTitle('激光切割项目样本匹配有问题，调用了没有的过程函数'),
+    '激光切割项目样本匹配有问…'
+  )
+
+  // Trailing whitespace before ellipsis is trimmed cleanly.
+  assert.equal(
+    truncateChatTitle('focus-todo: 激光切割项目样本匹配有问题，调用了没有的过程函数'),
+    'focus-todo:…'
+  )
+
+  // Overlong unbroken English title truncates cleanly without needing spaces.
+  assert.equal(
+    truncateChatTitle('SuperLongUnbrokenEnglishChatTitleWithoutAnySpaces'),
+    'SuperLongUnb…'
+  )
+
+  // Surrogate-pair emoji characters are counted by code point and never split.
+  assert.equal(
+    truncateChatTitle('🚀🔥激光切割项目样本匹配有问题测试'),
+    '🚀🔥激光切割项目样本匹配…'
+  )
+})
+
+test('botChatStrip truncates long Chinese, unbroken English, and remote chat titles in visible label while preserving full title on hover', () => {
+  const longZh = '激光切割项目样本匹配有问题，调用了没有的过程函数导致运行时异常'
+  const longEn = 'SuperLongUnbrokenEnglishChatTitleWithoutAnySpacesOrBreaks2026'
+  const longRemote = '自动化产线联调与视觉标定参数回传排查记录超长标题'
+  const shortTitle = '短标题测试'
+
+  const todos: Todo[] = [
+    {
+      id: 'chat-long-zh',
+      text: '中文长对话标题任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-zh', title: longZh, sentAt: NOW }
+    },
+    {
+      id: 'chat-long-en',
+      text: '英文无空格长对话标题任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: 'CEO', id: 'b-ceo' },
+      botChat: { botName: 'CEO', botId: 'b-ceo', chatId: 'c-en', title: longEn, sentAt: NOW }
+    },
+    {
+      id: 'chat-remote-long',
+      text: '远程长对话标题任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop' },
+      botChat: { botName: '副机管家', botId: 'b-remote', server: 'office-laptop', chatId: 'c-rm', title: longRemote, sentAt: NOW }
+    },
+    {
+      id: 'chat-short',
+      text: '短对话标题任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-sh', title: shortTitle, sentAt: NOW }
+    }
+  ]
+
+  const html = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, sort: 'manual' } }), NOW)
+
+  // Long Chinese chat title is truncated in visible label, full title preserved in hover title & aria-label.
+  assert.ok(html.includes('<span class="bot-chat-label truncate">小星 · 激光切割项目样本匹配有问…</span>'))
+  assert.ok(!html.includes(`<span class="bot-chat-label truncate">小星 · ${longZh}</span>`))
+  assert.ok(html.includes(`title="打开 小星 对话：${longZh}" aria-label="打开 小星 对话：${longZh}"`))
+
+  // Long unbroken English chat title is truncated in visible label, full title preserved in hover title & aria-label.
+  assert.ok(html.includes('<span class="bot-chat-label truncate">CEO · SuperLongUnb…</span>'))
+  assert.ok(!html.includes(`<span class="bot-chat-label truncate">CEO · ${longEn}</span>`))
+  assert.ok(html.includes(`title="打开 CEO 对话：${longEn}" aria-label="打开 CEO 对话：${longEn}"`))
+
+  // Remote Bot keeps bot name + server prefix and truncates the chat title, full title in hover tooltip.
+  assert.ok(html.includes('<span class="bot-chat-label truncate">副机管家 (office-laptop) · 自动化产线联调与视觉标定…</span>'))
+  assert.ok(html.includes(`title="远程 Bot 副机管家（office-laptop）：${longRemote}"`))
+
+  // Short chat title is never truncated.
+  assert.ok(html.includes('<span class="bot-chat-label truncate">小星 · 短标题测试</span>'))
+  assert.ok(html.includes(`title="打开 小星 对话：${shortTitle}"`))
 })
