@@ -24,6 +24,7 @@ import {
   filterBots,
   formOf,
   initialState,
+  isDoneExpanded,
   listTodos,
   moveTodo,
   moveTodoToCategory,
@@ -52,6 +53,7 @@ import {
   type UiState,
   type View
 } from './state.ts'
+import { restoreCategoryBarScroll } from './categoryScroll.ts'
 import { createVisibilityTracker, hasPanelLayoutSize, type PanelVisibilitySignals } from './visibility.ts'
 import {
   BOT_PREFIX,
@@ -92,6 +94,9 @@ function render(regions: readonly Region[] = ALL_REGIONS): void {
     focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement
       ? [focused.selectionStart, focused.selectionEnd]
       : null
+  const prevCategoryScrollLeft = regions.includes('header')
+    ? (document.querySelector<HTMLElement>('.category-bar')?.scrollLeft ?? 0)
+    : null
 
   closeMenu()
   const now = Date.now()
@@ -104,6 +109,12 @@ function render(regions: readonly Region[] = ALL_REGIONS): void {
           : name === 'list'
             ? list(state, now)
             : toast(state)
+  }
+  if (prevCategoryScrollLeft !== null) {
+    const bar = document.querySelector<HTMLElement>('.category-bar')
+    if (bar) {
+      restoreCategoryBarScroll(bar, prevCategoryScrollLeft)
+    }
   }
   document.querySelectorAll<HTMLTextAreaElement>('textarea.textarea').forEach(grow)
 
@@ -987,9 +998,6 @@ function onAct(act: string, target: HTMLElement): void {
       return
     }
     case 'lists-toggle':
-      if (state.allLists) {
-        return
-      }
       state.popover = state.popover === 'lists' ? null : 'lists'
       state.confirmList = null
       state.listsMore = false
@@ -1100,7 +1108,7 @@ function onAct(act: string, target: HTMLElement): void {
       return render(['header', 'list'])
 
     case 'done-toggle': {
-      const currentlyOpen = state.doneExpanded || state.prefs.view === 'all' || state.prefs.view === 'done'
+      const currentlyOpen = isDoneExpanded(state)
       state.doneExpanded = !currentlyOpen
       if (currentlyOpen) {
         state.confirmClear = false

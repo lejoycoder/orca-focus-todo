@@ -8,7 +8,6 @@ import {
   botDisplayLabel,
   botOptionKey,
   cleanTitle,
-  countsOf,
   currentList,
   DEFAULT_PREFS,
   EMPTY_FORM,
@@ -18,6 +17,7 @@ import {
   formOf,
   groupedVisibleTodos,
   initialState,
+  isDoneExpanded,
   isFiltered,
   moveTodo,
   moveTodoToCategory,
@@ -26,7 +26,6 @@ import {
   parseDraft,
   parsePrefs,
   patchTodo,
-  progressOf,
   removeList,
   removeListFallback,
   removeTodos,
@@ -34,7 +33,6 @@ import {
   setArchived,
   setDone,
   setList,
-  shownTitle,
   startSendBubble,
   toggled,
   unbindTodoItem,
@@ -305,18 +303,6 @@ test('adds, edits, patches and removes tasks', () => {
   assert.deepEqual(ids(removeTodos(seed, ['a', 'd'])), ['b', 'c'])
 })
 
-test('counts open, done, urgent, overdue, archived and Bot Item progress', () => {
-  assert.deepEqual(countsOf(seed, TODAY), { open: 3, done: 1, urgent: 1, overdue: 0, archived: 0 })
-  const todos: Todo[] = [
-    ...seed,
-    { id: 'w', text: 'Working', done: false, createdAt: 5, botItem: { botName: 'CEO', itemNumber: 276, status: 'in_progress' } },
-    { id: 'n', text: 'Needs me', done: false, createdAt: 6, botItem: { botName: 'CEO', itemNumber: 280, status: 'needs_you' } },
-    { id: 'x', text: 'Put away', done: true, createdAt: 7, archivedAt: 8 }
-  ]
-  assert.deepEqual(progressOf(todos), { done: 1, working: 1, needsYou: 1, open: 3, total: 6 })
-  assert.deepEqual(progressOf([]), { done: 0, working: 0, needsYou: 0, open: 0, total: 0 })
-})
-
 test('pins open to-dos whose bound Bot Item is needs_you to the top, and searches bound items', () => {
   const todos: Todo[] = [
     ...seed,
@@ -360,7 +346,6 @@ test('lists the tab, filters by Bot, sorts, moves, nudges and All lists', () => 
   const prefs = { ...DEFAULT_PREFS, lists: [...DEFAULT_PREFS.lists, { id: 'work', title: 'Work' }], list: 'work' }
   const all = stateOf({ todos: [...seed, { id: 'w', text: 'Work thing', done: false, createdAt: 9, list: 'work' }], prefs, allLists: true })
   assert.deepEqual(ids(visibleTodos(all, TODAY)), ['c', 'a', 'd', 'w'])
-  assert.equal(shownTitle(all), '全部')
 })
 
 test('top-level categories: collapsedLists persistence, safe deletion fallback, form category editing, drag move, and grouped All view', () => {
@@ -430,4 +415,13 @@ test('visibleOpenTodos and visibleDoneTodos split live tasks cleanly while keepi
   // Hidden on cards, but still searchable by ref.
   assert.deepEqual(ids(visibleOpenTodos(stateOf({ todos, search: 'TODO-12' }), TODAY)), ['o1'])
   assert.deepEqual(ids(visibleDoneTodos(stateOf({ todos, search: 'zlm-1' }), TODAY)), ['d1'])
+
+  // isDoneExpanded centralizes doneExpanded, legacy view ('all'/'done'), and active search match auto-expand.
+  assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false })), false)
+  assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: true })), true)
+  assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, prefs: { ...DEFAULT_PREFS, view: 'all' } })), true)
+  assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, prefs: { ...DEFAULT_PREFS, view: 'done' } })), true)
+  assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, search: 'zlm-1' }), 1), true)
+  assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, search: 'zlm-1' }), 0), false)
+  assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, search: '   ' }), 1), false)
 })

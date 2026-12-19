@@ -125,6 +125,7 @@ button:disabled {
 }
 
 .header-top {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -133,13 +134,19 @@ button:disabled {
 }
 
 .header-brand {
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand-title {
+  flex: 0 3 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 13.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -148,7 +155,10 @@ button:disabled {
 }
 
 .needs-you-pill {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   height: 20px;
@@ -215,7 +225,42 @@ button:disabled {
 .popover.lists-popover {
   left: 0;
   right: auto;
-  min-width: 210px;
+  min-width: min(210px, calc(100vw - 16px));
+}
+
+@media (max-width: 320px) {
+  .header {
+    padding: 10px 8px 8px 10px;
+  }
+
+  .header-top {
+    gap: 6px;
+  }
+
+  .header-brand {
+    gap: 5px;
+  }
+
+  .header-tools .icon-button {
+    width: 24px;
+    height: 24px;
+  }
+
+  .add-primary-btn {
+    padding: 0 7px 0 6px;
+  }
+}
+
+@media (max-width: 280px) {
+  .add-primary-btn {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .add-primary-btn span {
+    display: none;
+  }
 }
 
 /* Export and import, opened under their row. */
@@ -236,6 +281,7 @@ button:disabled {
 }
 
 .icon-button {
+  position: relative;
   display: grid;
   place-items: center;
   width: 26px;
@@ -273,7 +319,7 @@ button:disabled {
   top: calc(100% + 6px);
   right: 0;
   z-index: 20;
-  min-width: 200px;
+  min-width: min(200px, calc(100vw - 16px));
   max-width: min(280px, calc(100vw - 16px));
   max-height: min(420px, calc(100vh - 80px));
   overflow-y: auto;
@@ -331,7 +377,7 @@ button:disabled {
 }
 
 .sort-popover {
-  min-width: 140px;
+  min-width: min(140px, calc(100vw - 16px));
 }
 
 .menu-head {
@@ -997,28 +1043,13 @@ html.light .cc-violet { --pc: #6a4ce2; }
   color: var(--orca-foreground);
 }
 
-/* Interactive metadata items (category chip) act on a click, and look like the rest of the line until pointed at. */
-button.meta-item {
-  color: inherit;
-  border-radius: 4px;
-}
-
-button.meta-item:hover {
-  color: var(--orca-foreground);
-}
-
-/* The list a to-do is in, while every list is shown: a pill, first in the line, that opens it. */
+/* Read-only category badge on pinned/done/archived cards when 全部 is shown. */
 .meta-item.list-chip {
   padding: 0 7px 0 5px;
-  border: 1px solid var(--edge-strong);
+  border: 1px solid var(--edge);
   border-radius: 999px;
-  color: var(--orca-foreground);
+  color: var(--dim);
   font-weight: 500;
-}
-
-.meta-item.list-chip:hover,
-.meta-item.list-chip:focus-visible {
-  background: var(--subtle-strong);
 }
 
 /* The panel's own tooltip (src/ui/main.ts places it). */

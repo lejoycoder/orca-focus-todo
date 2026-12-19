@@ -595,65 +595,10 @@ export function removeTodos(todos: readonly Todo[], ids: readonly string[]): Tod
 
 // --- what shows ----------------------------------------------------------------------------
 
-export interface Counts {
-  open: number
-  done: number
-  urgent: number
-  overdue: number
-  archived: number
-}
-
 type Shown = Pick<UiState, 'todos' | 'prefs'> & Partial<Pick<UiState, 'allLists'>>
 
 export function listTodos(state: Shown): Todo[] {
   return state.allLists ? [...state.todos] : state.todos.filter((todo) => listOf(todo) === state.prefs.list)
-}
-
-export function shownTitle(state: Shown): string {
-  return state.allLists ? ALL_LISTS_TITLE : currentList(state.prefs).title
-}
-
-export function countsOf(todos: readonly Todo[], today: string): Counts {
-  const live = todos.filter((todo) => todo.archivedAt === undefined)
-  const open = live.filter((todo) => !todo.done)
-  return {
-    open: open.length,
-    done: live.length - open.length,
-    urgent: open.filter((todo) => priorityOf(todo) === 'urgent').length,
-    overdue: open.filter((todo) => todo.due !== undefined && todo.due < today).length,
-    archived: todos.length - live.length
-  }
-}
-
-export interface Progress {
-  done: number
-  /** Open, with its bound Bot Item actively in progress. */
-  working: number
-  /** Open, with its bound Bot Item in `needs_you`. */
-  needsYou: number
-  /** Open, with no active item or planned/waiting. */
-  open: number
-  total: number
-}
-
-export function progressOf(todos: readonly Todo[]): Progress {
-  const progress: Progress = { done: 0, working: 0, needsYou: 0, open: 0, total: 0 }
-  for (const todo of todos) {
-    if (todo.archivedAt !== undefined) {
-      continue
-    }
-    progress.total++
-    if (todo.done) {
-      progress.done++
-    } else if (needsYou(todo)) {
-      progress.needsYou++
-    } else if (todo.botItem?.status === 'in_progress') {
-      progress.working++
-    } else {
-      progress.open++
-    }
-  }
-  return progress
 }
 
 export function filterBots(todos: readonly Todo[]): string[] {
@@ -775,6 +720,19 @@ export function visibleOpenTodos(state: Shown & Pick<UiState, 'search'>, today: 
 export function visibleDoneTodos(state: Shown & Pick<UiState, 'search'>, today: string): Todo[] {
   const done = listTodos(state).filter((todo) => todo.archivedAt === undefined && todo.done)
   return sorted(filterMatching(state, done, today), state.prefs.sort)
+}
+
+/** Whether the bottom Done section should be expanded (explicit toggle, legacy 'all'/'done' view, or active search hits). */
+export function isDoneExpanded(
+  state: Pick<UiState, 'doneExpanded' | 'prefs'> & Partial<Pick<UiState, 'search'>>,
+  matchedDoneCount = 0
+): boolean {
+  return (
+    state.doneExpanded ||
+    state.prefs.view === 'all' ||
+    state.prefs.view === 'done' ||
+    (Boolean(state.search?.trim()) && matchedDoneCount > 0)
+  )
 }
 
 export function visibleTodos(state: Shown & Pick<UiState, 'search'>, today: string): Todo[] {

@@ -32,6 +32,7 @@ import {
   filterBots,
   groupedVisibleTodos,
   inView,
+  isDoneExpanded,
   isFiltered,
   listTodos,
   MAX_TITLE_LENGTH,
@@ -45,8 +46,7 @@ import {
   type SendState,
   type Sort,
   type TaskForm,
-  type UiState,
-  type View
+  type UiState
 } from './state.ts'
 
 const e = escapeHtml
@@ -214,27 +214,27 @@ function openCountsByList(todos: readonly Todo[]): OpenListCounts {
 
 export function listsPopover(state: UiState): string {
   const current = currentList(state.prefs)
-  const title = e(current.title)
+  const title = state.allLists ? ALL_LISTS_TITLE : e(current.title)
   const count = state.todos.filter((todo) => (todo.list ?? DEFAULT_LIST) === current.id).length
   const defaultTitle = state.prefs.lists.find((item) => item.id === DEFAULT_LIST)?.title ?? DEFAULT_TITLE
   const archivedCount = listTodos(state).filter((todo) => todo.archivedAt !== undefined).length
   const item = (act: string, name: IconName, label: string, className = '', extra = '') =>
     `<button class="menu-item ${className}" type="button" role="menuitem" data-act="${act}" ${extra}>${icon(name, 'lead')}<span class="grow">${label}</span></button>`
-  const manage =
-    state.confirmList === current.id
-      ? `<div class="menu-confirm"><span class="grow">Delete "${title}"?${count > 0 ? ` (${count} → ${e(defaultTitle)})` : ''}</span>
+  const manage = state.allLists
+    ? ''
+    : `${
+        state.confirmList === current.id
+          ? `<div class="menu-confirm"><span class="grow">Delete "${title}"?${count > 0 ? ` (${count} → ${e(defaultTitle)})` : ''}</span>
           <button class="text-button" type="button" data-act="list-delete-no">Keep</button>
           <button class="text-button danger" type="button" data-act="list-delete-yes" data-value="${e(current.id)}">Delete</button></div>`
-      : `${item('list-rename', 'edit', 'Rename category', '', `data-value="${e(current.id)}"`)}
+          : `${item('list-rename', 'edit', 'Rename category', '', `data-value="${e(current.id)}"`)}
          ${current.id === DEFAULT_LIST ? '' : item('list-delete', 'trash', 'Delete category', 'danger', `data-value="${e(current.id)}"`)}`
-  const archivedToggle =
-    archivedCount > 0 || state.prefs.view === 'archived'
-      ? `<button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="${state.prefs.view === 'archived'}" data-act="tab" data-value="${state.prefs.view === 'archived' ? 'open' : 'archived'}">${icon('archive', 'lead')}<span class="grow">Archived</span><span class="count">${archivedCount}</span></button>`
-      : ''
+      }<div class="menu-rule"></div>`
+  const archivedToggle = `<button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="${state.prefs.view === 'archived'}" data-act="tab" data-value="${state.prefs.view === 'archived' ? 'open' : 'archived'}">${icon('archive', 'lead')}<span class="grow">Archived</span><span class="count">${archivedCount}</span></button>`
   const autoTick = `<button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="${state.autoTickOnItemDone}" data-act="auto-tick-toggle" title="Automatically tick a to-do when its bound Bot Item becomes Done">${icon('circleCheck', 'lead')}<span class="grow menu-two"><span>Auto-tick on Item Done</span><span class="menu-sub truncate">${state.autoTickOnItemDone ? 'On' : 'Off'}</span></span></button>`
   const more = state.listsMore
     ? `<div class="menu-sub-items">
-        ${item('export-markdown', 'download', 'Export this list (Markdown)')}
+        ${state.allLists ? '' : item('export-markdown', 'download', 'Export this list (Markdown)')}
         ${item('export-json', 'download', 'Export a backup (JSON)')}
         ${item('import', 'upload', 'Import a file…')}
       </div>`
@@ -242,10 +242,9 @@ export function listsPopover(state: UiState): string {
   return `<div class="popover lists-popover" role="menu">
     <div class="menu-head"><span class="menu-title truncate">${title}</span></div>
     ${manage}
-    <div class="menu-rule"></div>
+    ${archivedToggle}
     <button class="menu-item" type="button" role="menuitem" data-act="lists-more" aria-expanded="${state.listsMore}">${icon('download', 'lead')}<span class="grow">Export and import</span>${icon('chevron', `caret${state.listsMore ? ' open' : ''}`)}</button>
     ${more}
-    ${archivedToggle}
     <div class="menu-rule"></div>
     ${autoTick}
   </div>`
@@ -259,7 +258,10 @@ export function sortPopover(state: UiState): string {
 
 function categoryBar(state: UiState, openCounts: OpenListCounts): string {
   const current = currentList(state.prefs)
-  const listsOpen = !state.allLists && state.popover === 'lists'
+  const listsOpen = state.popover === 'lists'
+  const allPill = state.allLists
+    ? `<span class="cat-pill active has-manage"><button class="cat-pill-main" type="button" role="tab" aria-selected="true" data-act="list-all"><span class="truncate">${ALL_LISTS_TITLE}</span><span class="pill-count">${openCounts.total}</span></button><button class="cat-pill-manage" type="button" data-act="lists-toggle" aria-haspopup="menu" aria-expanded="${listsOpen}" title="全局操作与设置" aria-label="全局操作与设置">${icon('chevron', 'cat-caret')}</button></span>`
+    : `<button class="cat-pill" type="button" role="tab" aria-selected="false" data-act="list-all">${ALL_LISTS_TITLE}<span class="pill-count">${openCounts.total}</span></button>`
   const pills = state.prefs.lists
     .map((cat) => {
       const active = !state.allLists && current.id === cat.id
@@ -274,7 +276,7 @@ function categoryBar(state: UiState, openCounts: OpenListCounts): string {
     .join('')
   return `<div class="category-bar-wrap anchor">
     <div class="category-bar" role="tablist" aria-label="Categories">
-      <button class="cat-pill${state.allLists ? ' active' : ''}" type="button" role="tab" aria-selected="${state.allLists}" data-act="list-all">${ALL_LISTS_TITLE}<span class="pill-count">${openCounts.total}</span></button>
+      ${allPill}
       ${pills}
       <button class="cat-pill cat-add" type="button" data-act="list-new" title="New category" aria-label="New category">${icon('plus')}</button>
     </div>
@@ -291,7 +293,7 @@ export function header(state: UiState, now: number): string {
   const sortOpen = state.popover === 'sort'
   const needsYouBadge =
     needsYouCount > 0
-      ? `<button class="needs-you-pill" type="button" data-act="jump-needs-you" title="定位到等你拍板任务" aria-label="${needsYouCount} 等你拍板">${needsYouCount} 等你拍板</button>`
+      ? `<button class="needs-you-pill" type="button" data-act="jump-needs-you" title="定位到等你拍板任务" aria-label="${needsYouCount} 等你拍板"><span class="truncate">${needsYouCount} 等你拍板</span></button>`
       : ''
   return `<div class="header">
     <div class="header-top">
@@ -300,18 +302,14 @@ export function header(state: UiState, now: number): string {
         ${needsYouBadge}
       </div>
       <div class="header-tools">
-        <div class="anchor">
-          ${iconButton('sort-toggle', 'sort', `Sort: ${SORT_LABELS[state.prefs.sort]}`, `aria-expanded="${sortOpen}"`)}
-          ${sortOpen ? sortPopover(state) : ''}
-        </div>
+        ${iconButton('sort-toggle', 'sort', `Sort: ${SORT_LABELS[state.prefs.sort]}`, `aria-expanded="${sortOpen}"`)}
         ${iconButton('search-toggle', 'search', state.searching ? 'Close search' : 'Search', `aria-expanded="${state.searching}"`)}
-        <div class="anchor">
-          ${iconButton('filter-toggle', 'filter', filtered ? 'Filter (active)' : 'Filter', `aria-expanded="${filterOpen}" ${filtered ? 'data-on="true"' : ''}`)}
-          ${filterOpen ? filterPopover(state) : ''}
-        </div>
+        ${iconButton('filter-toggle', 'filter', filtered ? 'Filter (active)' : 'Filter', `aria-expanded="${filterOpen}" ${filtered ? 'data-on="true"' : ''}`)}
         ${iconButton('bot-refresh', 'refresh', state.botItemsLoading ? 'Refreshing Bots…' : 'Refresh Bots & Items', state.botItemsLoading ? 'disabled' : '', state.botItemsLoading ? 'spin' : '')}
         <button class="add-primary-btn${state.adding ? ' active' : ''}" type="button" data-act="add-toggle" title="${state.adding ? 'Close' : 'New to-do'}" aria-label="${state.adding ? 'Close' : 'New to-do'}" aria-expanded="${state.adding}">${icon(state.adding ? 'close' : 'plus')}<span>${state.adding ? '关闭' : '新建'}</span></button>
       </div>
+      ${sortOpen ? sortPopover(state) : ''}
+      ${filterOpen ? filterPopover(state) : ''}
     </div>
     ${categoryBar(state, openCounts)}
   </div>`
@@ -732,7 +730,7 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
   const showListChip = options.showListChip ?? state.allLists
   const meta = [
     showListChip
-      ? `<button class="meta-item list-chip" type="button" data-act="list-pick" data-value="${e(todo.list ?? DEFAULT_LIST)}" data-tip="${e(listTitle)}" aria-label="${e(listTitle)}">${icon('list')}<span class="truncate">${e(listTitle)}</span></button>`
+      ? `<span class="meta-item list-chip" title="${e(listTitle)}">${icon('list')}<span class="truncate">${e(listTitle)}</span></span>`
       : '',
     priority === 'none'
       ? ''
@@ -790,18 +788,16 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
   </li>`
 }
 
-const EMPTY: Record<View, { title: string; detail: string }> = {
+const EMPTY: Record<'open' | 'all' | 'archived', { title: string; detail: string }> = {
   open: { title: 'All done', detail: 'Nothing is open.' },
-  done: { title: 'Nothing done yet', detail: 'To-dos you finish are listed here.' },
   all: { title: 'No to-dos', detail: 'Press + to add one.' },
   archived: { title: 'Nothing archived', detail: 'Done to-dos you put away are kept here.' }
 }
 
-function doneSectionParts(state: UiState, doneTodos: readonly Todo[], now: number): string[] {
+function doneSectionParts(state: UiState, doneTodos: readonly Todo[], doneOpen: boolean, now: number): string[] {
   if (doneTodos.length === 0) {
     return []
   }
-  const doneOpen = state.doneExpanded || state.prefs.view === 'all' || state.prefs.view === 'done'
   const clear = state.confirmClear
     ? `<span class="confirm">Delete ${doneTodos.length} done?
         <button class="text-button" type="button" data-act="clear-no">Keep</button>
@@ -843,8 +839,8 @@ export function list(state: UiState, now: number): string {
   }
 
   const doneTodos = visibleDoneTodos(state, today)
-  const doneParts = doneSectionParts(state, doneTodos, now)
-  const doneOpen = state.doneExpanded || state.prefs.view === 'all' || state.prefs.view === 'done'
+  const doneOpen = isDoneExpanded(state, doneTodos.length)
+  const doneParts = doneSectionParts(state, doneTodos, doneOpen, now)
   const openParts: string[] = []
 
   if (state.allLists) {
@@ -859,7 +855,6 @@ export function list(state: UiState, now: number): string {
           <button class="cat-group-toggle" type="button" data-act="group-toggle" data-value="${e(group.list.id)}" aria-expanded="${!group.collapsed}">
             ${icon('chevron', 'group-caret')}
             <span class="cat-group-title truncate">${e(group.list.title)}</span>
-            <span class="count">${group.todos.length}</span>
           </button>
         </li>`
       )

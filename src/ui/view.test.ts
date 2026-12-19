@@ -462,6 +462,12 @@ test('list omits redundant Open N header, renders collapsible Done section at bo
   assert.ok(expanded.includes('data-act="clear-ask"'))
   assert.ok(!expanded.includes('ZLM-1'))
   assert.ok(!expanded.includes('data-act="copy-ref"'))
+
+  // Searching a completed task (e.g. by ref 'ZLM-1') while Done is collapsed auto-expands Done and skips the misleading All done empty state.
+  const searchedDone = list(stateOf({ todos, doneExpanded: false, search: 'ZLM-1' }), NOW)
+  assert.ok(searchedDone.includes('data-act="done-toggle" aria-expanded="true"'))
+  assert.ok(searchedDone.includes('data-id="r2"'))
+  assert.ok(!searchedDone.includes('All done'))
 })
 
 test('top-bar sort menu shows active sort tooltip and checked radio options', () => {
@@ -478,7 +484,7 @@ test('top-bar sort menu shows active sort tooltip and checked radio options', ()
   assert.ok(opened.includes('role="menuitemradio" aria-checked="false" data-act="sort" data-value="priority"'))
 })
 
-test('selected non-全部 category pill exposes management trigger and compact rename/delete menu; unselected pills only switch and 全部 has no management menu', () => {
+test('selected category pill exposes management menu; 全部 exposes global-only menu (Archived, Export/Import, Auto-tick) without rename/delete', () => {
   const prefs = {
     ...DEFAULT_PREFS,
     lists: [
@@ -492,7 +498,9 @@ test('selected non-全部 category pill exposes management trigger and compact r
     { id: 'a', text: 'Default open', done: false, createdAt: NOW },
     { id: 'b', text: 'Work open 1', done: false, createdAt: NOW, list: 'work' },
     { id: 'c', text: 'Work open 2', done: false, createdAt: NOW, list: 'work' },
-    { id: 'd', text: 'Work done', done: true, createdAt: NOW, list: 'work' }
+    { id: 'd', text: 'Work done', done: true, createdAt: NOW, list: 'work' },
+    { id: 'arch1', text: 'Default archived', done: true, archivedAt: NOW, createdAt: NOW },
+    { id: 'arch2', text: 'Work archived', done: true, archivedAt: NOW, createdAt: NOW, list: 'work' }
   ]
 
   // Active non-全部 category pill ('work') has a manage trigger (data-act="lists-toggle");
@@ -503,11 +511,17 @@ test('selected non-全部 category pill exposes management trigger and compact r
   assert.ok(workHeader.includes('<button class="cat-pill" type="button" role="tab" aria-selected="false" data-act="list-pick" data-value="default" data-drop-list="default">'))
   assert.ok(workHeader.includes('<button class="cat-pill" type="button" role="tab" aria-selected="false" data-act="list-pick" data-value="life" data-drop-list="life">'))
 
-  // Opening management menu on non-default category shows Rename and Delete.
-  const workMenu = header(stateOf({ todos, prefs, allLists: false, popover: 'lists' }), NOW)
+  // Opening management menu on non-default category shows Rename, Delete, Archived (category count), Export/Import, and Auto-tick.
+  const workMenu = header(stateOf({ todos, prefs, allLists: false, popover: 'lists', listsMore: true }), NOW)
   assert.ok(workMenu.includes('class="popover lists-popover"'))
   assert.ok(workMenu.includes('data-act="list-rename" data-value="work"'))
   assert.ok(workMenu.includes('data-act="list-delete" data-value="work"'))
+  assert.ok(workMenu.includes('data-act="tab" data-value="archived"'))
+  assert.ok(workMenu.includes('>Archived</span><span class="count">1</span>'))
+  assert.ok(workMenu.includes('data-act="export-markdown"'))
+  assert.ok(workMenu.includes('data-act="export-json"'))
+  assert.ok(workMenu.includes('data-act="import"'))
+  assert.ok(workMenu.includes('data-act="auto-tick-toggle"'))
   // Compact management menu does not duplicate the full list-switching list.
   assert.ok(!workMenu.includes('class="list-row"'))
 
@@ -516,12 +530,27 @@ test('selected non-全部 category pill exposes management trigger and compact r
   assert.ok(defaultMenu.includes('data-act="list-rename" data-value="default"'))
   assert.ok(!defaultMenu.includes('data-act="list-delete"'))
 
-  // 全部 view pill never renders a management trigger or category management popover.
-  const allHeader = header(stateOf({ todos, prefs, allLists: true, popover: 'lists' }), NOW)
-  assert.equal(count(allHeader, 'data-act="lists-toggle"'), 0)
-  assert.ok(!allHeader.includes('class="popover lists-popover"'))
+  // Active 全部 pill renders its own ▾ trigger (data-act="lists-toggle") and opens a global-only menu:
+  // Archived (cross-category count), Export and import (JSON backup + import, no single-list Markdown), Auto-tick,
+  // and NEVER Rename category or Delete category.
+  const allHeader = header(stateOf({ todos, prefs, allLists: true, popover: 'lists', listsMore: true }), NOW)
+  assert.equal(count(allHeader, 'data-act="lists-toggle"'), 1)
+  assert.ok(allHeader.includes('class="cat-pill active has-manage"><button class="cat-pill-main" type="button" role="tab" aria-selected="true" data-act="list-all"'))
+  assert.ok(allHeader.includes('class="popover lists-popover"'))
+  assert.ok(allHeader.includes('data-act="tab" data-value="archived"'))
+  assert.ok(allHeader.includes('>Archived</span><span class="count">2</span>'))
+  assert.ok(allHeader.includes('data-act="lists-more"'))
+  assert.ok(allHeader.includes('data-act="export-json"'))
+  assert.ok(allHeader.includes('data-act="import"'))
+  assert.ok(!allHeader.includes('data-act="export-markdown"'))
+  assert.ok(allHeader.includes('data-act="auto-tick-toggle"'))
   assert.ok(!allHeader.includes('data-act="list-delete"'))
   assert.ok(!allHeader.includes('data-act="list-rename"'))
+
+  // Archived view under 全部 shows cross-category archived tasks.
+  const allArchived = list(stateOf({ todos, prefs: { ...prefs, view: 'archived' }, allLists: true }), NOW)
+  assert.ok(allArchived.includes('data-id="arch1"'))
+  assert.ok(allArchived.includes('data-id="arch2"'))
 
   // Inline renaming renders the title input right inside the category bar.
   const renamingHeader = header(stateOf({ todos, prefs, allLists: false, renaming: true }), NOW)
@@ -570,7 +599,7 @@ test('top category pill bar renders 全部 + category pills with open counts, dr
   assert.ok(editHtml.includes('data-act="picker-toggle" data-value="list" data-scope="edit"'))
 })
 
-test('全部 view renders Needs you pinned above collapsible category groups', () => {
+test('全部 view renders Needs you pinned above collapsible category groups without duplicate group counts or clickable card list-pick chips', () => {
   const prefs = {
     ...DEFAULT_PREFS,
     lists: [
@@ -592,14 +621,18 @@ test('全部 view renders Needs you pinned above collapsible category groups', (
       list: 'work',
       botItem: { botName: 'CEO', itemNumber: 280, status: 'needs_you', title: 'Approve PR' }
     },
-    { id: 'l1', text: 'Life task', done: false, createdAt: NOW, list: 'life' }
+    { id: 'l1', text: 'Life task', done: false, createdAt: NOW, list: 'life' },
+    { id: 'done1', text: 'Finished life task', done: true, doneAt: NOW, createdAt: NOW, list: 'life' }
   ]
-  const html = list(stateOf({ todos, prefs, allLists: true }), NOW)
+  const html = list(stateOf({ todos, prefs, allLists: true, doneExpanded: true }), NOW)
   // Needs you pinned above all category groups even though 'work' is collapsed.
   assert.ok(html.includes('Needs you<span class="count">1</span>'))
   assert.ok(html.includes('data-id="n1"'))
   assert.ok(html.indexOf('data-id="n1"') < html.indexOf('data-act="group-toggle"'))
-  // Category group headers with collapse toggle and counts.
+  // Category group headers render collapse toggle + title, with NO duplicate count badge.
+  const groupHeaders = [...html.matchAll(/<li class="cat-group-head[^"]*"[^>]*>[\s\S]*?<\/li>/g)].map((m) => m[0])
+  assert.equal(groupHeaders.length, 3)
+  assert.ok(groupHeaders.every((gh) => !gh.includes('class="count"')))
   assert.ok(html.includes('data-act="group-toggle" data-value="default" aria-expanded="true"'))
   assert.ok(html.includes('data-act="group-toggle" data-value="work" aria-expanded="false"'))
   assert.ok(html.includes('data-act="group-toggle" data-value="life" aria-expanded="true"'))
@@ -607,4 +640,11 @@ test('全部 view renders Needs you pinned above collapsible category groups', (
   assert.ok(html.includes('data-id="d1"'))
   assert.ok(html.includes('data-id="l1"'))
   assert.ok(!html.includes('data-id="w1"'))
+  // Pinned Needs you card and expanded Done card show read-only category spans (no clickable list-pick).
+  assert.ok(html.includes('<span class="meta-item list-chip" title="工作">'))
+  assert.ok(html.includes('<span class="meta-item list-chip" title="生活">'))
+  assert.ok(!html.includes('data-act="list-pick"'))
+  // Bottom Done section keeps its own done count.
+  assert.ok(html.includes('<span class="cat-group-title">已完成</span>'))
+  assert.ok(html.includes('data-id="done1"'))
 })
