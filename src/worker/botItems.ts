@@ -6,6 +6,7 @@ import { BOT_ITEM_STATUSES, type BotChatLink, type BotItemBinding, type BotItemS
 import type { OrcaCli } from './cli.ts'
 
 const BOT_LIST_TIMEOUT_MS = 6_000
+const BOT_CHATS_TIMEOUT_MS = 6_000
 const ITEM_LIST_TIMEOUT_MS = 8_000
 const ITEM_SHOW_TIMEOUT_MS = 6_000
 const MAX_SUMMARY_LENGTH = 180
@@ -29,6 +30,12 @@ export interface BotChatSummary {
   lastAsked?: string
   home?: boolean
   closed?: boolean
+}
+
+/** An active local Bot chat enriched with its owning Bot identity for manual binding. */
+export interface BotChatInfo extends BotChatSummary {
+  botId?: string
+  botName: string
 }
 
 export interface BotItemInfo {
@@ -245,6 +252,57 @@ export function buildBotSendBody(input: { todo: Todo; note?: string }): string {
   const content = input.todo.text.trim() || titleOf(input.todo)
   const extra = input.note?.trim()
   return extra ? `${content}\n\n补充说明：${extra}` : content
+}
+
+const CLOSED_CHAT_ERROR = /closed|已关闭|not[\s_-]*found|no[\s_-]*such[\s_-]*chat|invalid[\s_-]*chat|archived/i
+
+/** Formats an error from continuing an existing chat with a clear prompt to switch to new chat when closed/missing. */
+export function formatContinueChatError(error: unknown): string {
+  const raw = messageOf(error)
+  const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : ''
+  if (CLOSED_CHAT_ERROR.test(raw) || CLOSED_CHAT_ERROR.test(code)) {
+    return `目标对话已关闭或不可用（${raw}），请切换到「另开新聊天」后重试。`
+  }
+  return raw
+}
+
+/**
+ * Fetches active (non-closed) chats for local bots via `orca bot chats --bot <name> --json`.
+ * Remote bots are skipped and per-bot failures are isolated; results are sorted by `lastActivityAt` desc.
+ */
+export async function fetchBotChats(
+  cli: OrcaCli,
+  options: { botName?: string },
+  log: (message: string) => void
+): Promise<{ bots: LocalBot[]; chats: BotChatInfo[] }> {
+  const listedBots = await cli(['bot', 'list'], { timeoutMs: BOT_LIST_TIMEOUT_MS })
+  const bots = parseLocalBots(listedBots)
+  const wantedBot = options.botName?.trim().toLowerCase()
+  const targets = wantedBot ? bots.filter((bot) => bot.name.toLowerCase() === wantedBot) : bots
+
+  const chats: BotChatInfo[] = []
+  await Promise.all(
+    targets.map(async (bot) => {
+      try {
+        const answer = await cli(['bot', 'chats', '--bot', bot.name], { timeoutMs: BOT_CHATS_TIMEOUT_MS })
+        for (const chat of parseBotChats(answer)) {
+          if (chat.closed === true) {
+            continue
+          }
+          chats.push({
+            ...chat,
+            botId: bot.id,
+            botName: bot.name
+          })
+        }
+      } catch (error) {
+        log(`could not list chats for bot ${bot.name}: ${messageOf(error)}`)
+      }
+    })
+  )
+
+  chats.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.botName.localeCompare(b.botName))
+  return { bots, chats }
 }
 
 /** Parses one raw item from `orca bot item list` or `orca bot item show` at the CLI boundary. */

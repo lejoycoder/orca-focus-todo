@@ -17,12 +17,14 @@ import {
 } from './core/store.ts'
 import { dayOf, parseBot, parseTodos, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
 import { PREFS_KEY, TODOS_KEY, type BotChatLink, type Todo } from './core/types.ts'
-import type { BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
+import type { BotChatsCatalog, BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
 import {
   applyBotItems,
   buildBotSendBody,
   extractSendMeta,
+  fetchBotChats,
   fetchBotItems,
+  formatContinueChatError,
   matchNewBotChat,
   parseAvailableBots,
   parseBotChats,
@@ -61,6 +63,7 @@ const DEFAULT_CHAT_FOCUS_DELAY_MS = 250
 /** Retry delays (ms) when looking up a newly created local Bot chat after `orchestration send`. */
 const DEFAULT_CHAT_LOOKUP_DELAYS_MS: readonly number[] = [0, 250, 500]
 const BOTS_LIST_CACHE_MS = 15_000
+const BOT_CHATS_CACHE_MS = 10_000
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -490,6 +493,7 @@ function start(
 
   let catalogCache: BotItemsCatalog | null = null
   let botsCache: { bots: AvailableBot[]; fetchedAt: number } | null = null
+  let chatsCache: BotChatsCatalog | null = null
   let inFlightRefresh: Promise<BotItemsCatalog> | null = null
 
   async function listAvailableBots(refresh = false): Promise<AvailableBot[]> {
@@ -567,6 +571,26 @@ function start(
   )
 
   orca.panels.handle('botItems.refresh', () => attempt(() => syncBotItems()))
+
+  orca.panels.handle('botChats.list', (input) =>
+    attempt(async () => {
+      const botName = typeof input?.botName === 'string' && input.botName.trim() ? input.botName.trim() : undefined
+      const refresh = input?.refresh === true
+      if (!botName && !refresh && chatsCache && Date.now() - chatsCache.fetchedAt < BOT_CHATS_CACHE_MS) {
+        return chatsCache
+      }
+      const fetched = await fetchBotChats(cli, { ...(botName ? { botName } : {}) }, (message) => orca.log(message))
+      const result: BotChatsCatalog = {
+        bots: fetched.bots,
+        chats: fetched.chats,
+        fetchedAt: Date.now()
+      }
+      if (!botName) {
+        chatsCache = result
+      }
+      return result
+    })
+  )
 
   /**
    * Shared two-phase local Bot chat opener used by `botItems.open`, `botChat.open`, and `botChat.send`:
@@ -785,12 +809,32 @@ function start(
         )
         const resolvedBotId = cleanBot.id ?? cachedBot?.id
         const server = cleanBot.server
+        const requestedTargetChatId =
+          typeof input?.targetChatId === 'string' && input.targetChatId.trim() ? input.targetChatId.trim() : ''
+        const isExistingMode = input?.mode === 'existing' || (input?.mode === undefined && Boolean(requestedTargetChatId))
+        const existingChatId =
+          isExistingMode
+            ? requestedTargetChatId ||
+              (todo.botChat &&
+              !todo.botChat.server &&
+              todo.botChat.botName.toLowerCase() === cleanBot.name.toLowerCase() &&
+              todo.botChat.chatId
+                ? todo.botChat.chatId
+                : '')
+            : ''
+        if (isExistingMode && server) {
+          throw new Error('远程 Bot 暂不支持续发到指定本地对话，请切换到「另开新聊天」。')
+        }
+        if (isExistingMode && !existingChatId) {
+          throw new Error('当前待办尚未绑定有效对话，请切换到「另开新聊天」。')
+        }
+
         const subject = titleOf(todo) || 'Focus Todo'
         const body = buildBotSendBody({ todo, note })
 
-        // Record existing chats for local bots before sending so we can diff out the new chat ID.
+        // Record existing chats for local bots before creating a brand-new chat so we can diff out the new chat ID.
         let beforeIds: Set<string> | undefined
-        if (!server) {
+        if (!server && !isExistingMode) {
           try {
             const beforeRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
             beforeIds = new Set(parseBotChats(beforeRaw).map((c) => c.id))
@@ -817,7 +861,7 @@ function start(
             '--to',
             `bot:${cleanBot.name}`,
             '--chat',
-            'new',
+            isExistingMode ? existingChatId : 'new',
             '--type',
             'handoff',
             '--subject',
@@ -826,17 +870,26 @@ function start(
             tmpFile,
             '--full'
           ]
-          sendRaw = await cli(sendArgs, { timeoutMs: 20_000 })
+          try {
+            sendRaw = await cli(sendArgs, { timeoutMs: 20_000 })
+          } catch (error) {
+            if (isExistingMode) {
+              throw new Error(formatContinueChatError(error))
+            }
+            throw error
+          }
         } finally {
           await rm(tmpFile, { force: true }).catch(() => undefined)
         }
 
         const meta = extractSendMeta(sendRaw)
-        let chatId = meta.chatId
-        let chatTitle = meta.title
+        const prevChat = todo.botChat
+        const sameExistingChat = isExistingMode && prevChat && !prevChat.server && prevChat.chatId === existingChatId
+        let chatId = isExistingMode ? existingChatId : meta.chatId
+        let chatTitle = isExistingMode ? ((sameExistingChat ? prevChat.title : undefined) ?? meta.title) : meta.title
 
-        // For local bots, if `--full --json` did not include chatId directly, match newly added chat via `bot chats`.
-        if (!server && !chatId) {
+        // For local bots in new-chat mode, if `--full --json` did not include chatId directly, match via `bot chats`.
+        if (!server && !isExistingMode && !chatId) {
           for (const delay of chatLookupDelaysMs) {
             if (stopped) {
               break
@@ -858,14 +911,16 @@ function start(
           }
         }
 
+        const preservedMessageId = meta.messageId ?? (sameExistingChat ? prevChat.messageId : undefined)
         const botChat: BotChatLink = {
           botName: cleanBot.name,
-          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+          ...(resolvedBotId ? { botId: resolvedBotId } : sameExistingChat && prevChat.botId ? { botId: prevChat.botId } : {}),
           ...(chatId ? { chatId } : {}),
           ...(chatTitle ? { title: chatTitle } : {}),
           sentAt: Date.now(),
           ...(server ? { server } : {}),
-          ...(meta.messageId ? { messageId: meta.messageId } : {})
+          ...(preservedMessageId ? { messageId: preservedMessageId } : {}),
+          ...(sameExistingChat && prevChat.autoBindSuppressed ? { autoBindSuppressed: true } : {})
         }
 
         const boundBot = {
@@ -900,7 +955,7 @@ function start(
             botName: cleanBot.name,
             botId: resolvedBotId,
             chatId,
-            label: `${cleanBot.name} 新聊天`
+            label: isExistingMode ? `${cleanBot.name} 对话` : `${cleanBot.name} 新聊天`
           })
           if (opened.ok) {
             return {
@@ -908,23 +963,31 @@ function start(
               opened: opened.target,
               message:
                 opened.target === 'chat'
-                  ? `已发给 ${cleanBot.name} 并打开新聊天`
-                  : `已发给 ${cleanBot.name}，已打开工作区`
+                  ? isExistingMode
+                    ? `已续发到 ${cleanBot.name} 对话并打开`
+                    : `已发给 ${cleanBot.name} 并打开新聊天`
+                  : isExistingMode
+                    ? `已续发到 ${cleanBot.name}，已打开工作区`
+                    : `已发给 ${cleanBot.name}，已打开工作区`
             }
           }
           return {
             botChat,
             opened: 'skipped' as const,
-            message: `已发给 ${cleanBot.name} 开启新聊天（跳转失败：${opened.error}）`
+            message: isExistingMode
+              ? `已续发到 ${cleanBot.name} 对话（跳转失败：${opened.error}）`
+              : `已发给 ${cleanBot.name} 开启新聊天（跳转失败：${opened.error}）`
           }
         }
 
         return {
           botChat,
           opened: 'skipped' as const,
-          message: chatId
-            ? `已发给 ${cleanBot.name} 开启新聊天`
-            : `已发给 ${cleanBot.name} 开启新聊天（未解析到新聊天链接）`
+          message: isExistingMode
+            ? `已续发到 ${cleanBot.name} 对话`
+            : chatId
+              ? `已发给 ${cleanBot.name} 开启新聊天`
+              : `已发给 ${cleanBot.name} 开启新聊天（未解析到新聊天链接）`
         }
       } finally {
         inFlightBotSends.delete(todoId)

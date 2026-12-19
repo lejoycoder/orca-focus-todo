@@ -107,9 +107,9 @@ export function coverHtml(pages: Partial<Record<SceneId, string>>): string {
     .chips span{padding:9px 18px;border:1px solid #33333a;border-radius:999px;font-size:20px;color:#d6d6dc;background:rgb(255 255 255 / .03)}
   </style></head><body>
     <div class="copy"><img src="${icon}" alt=""><h1>Focus Todo</h1>
-      <p>Personal to-dos beside your work, bound to Orca Bots with one-click new chats.</p>
-      <div class="chips"><span>Bind to Bot</span><span>One-click send</span><span>Bot Items</span><span>Needs you</span><span>Categories</span><span>Local store &amp; CLI</span></div></div>
-    ${framed(pageOf(pages, 'send'), 620, 760, 140, '1 · Send a to-do to its bound Bot in a new chat')}
+      <p>Personal to-dos beside your work, bound to Orca Bots and chats with one-click dispatch.</p>
+      <div class="chips"><span>Bind to Bot</span><span>Bind &amp; continue chat</span><span>Bot Items</span><span>Needs you</span><span>Categories</span><span>Local store &amp; CLI</span></div></div>
+    ${framed(pageOf(pages, 'send'), 620, 760, 140, '1 · Continue a bound Bot chat or start a new one')}
     ${framed(pageOf(pages, 'overview'), 740, 1170, 180, '2 · Track Bot Items, Needs you, and chat backlinks')}
   </body></html>`
 }
@@ -138,7 +138,7 @@ export const SHOWCASES: readonly Showcase[] = [
   {
     id: 'bots',
     panels: [
-      { scene: 'send', height: 640, left: 330, top: 180, caption: '1 · Send a to-do to a Bot in a new chat' },
+      { scene: 'send', height: 640, left: 330, top: 180, caption: '1 · Continue a bound Bot chat or start a new one' },
       { scene: 'overview', height: 740, left: 890, top: 140, caption: '2 · Track Bot Items, Needs you, and chat backlinks' }
     ]
   },

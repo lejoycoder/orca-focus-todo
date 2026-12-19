@@ -24,10 +24,12 @@ import {
   botChoicesWithCurrent,
   botDisplayLabel,
   botOptionKey,
+  canContinueTodoChat,
   currentList,
   DEFAULT_TITLE,
   DUE_FILTER_LABELS,
   DUE_FILTERS,
+  filterBotChats,
   filterBotItems,
   filterBots,
   groupedVisibleTodos,
@@ -42,6 +44,7 @@ import {
   visibleDoneTodos,
   visibleOpenTodos,
   visibleTodos,
+  type BindChatState,
   type BindState,
   type SendState,
   type Sort,
@@ -61,8 +64,7 @@ const ICONS = {
   check: '<path d="M20 6 9 17l-5-5"/>',
   circleCheck: '<circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>',
   grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
-  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
-  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7Z"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   flag: '<path d="M5 21V4M5 4h11l-1.5 4L16 12H5"/>',
@@ -555,19 +557,83 @@ function menu(state: UiState, todo: Todo): string {
     </div>`
   }
   const binding = todo.botItem
+  const chat = todo.botChat
   return `<div class="popover row-popover" role="menu">
     ${item('bind', 'bot', binding ? 'Change Bot Item…' : 'Bind Bot Item…')}
     ${binding ? item('unbind-item', 'close', 'Unbind Bot Item') : ''}
+    ${item('bind-chat', 'chat', chat ? 'Change Bot Chat…' : 'Bind Bot Chat…')}
+    ${chat ? item('unbind-chat', 'close', 'Unbind Bot Chat') : ''}
     <div class="menu-rule"></div>
     ${item('edit', 'edit', 'Edit')}
     ${item('card-color-pick', 'palette', 'Card color…')}
-    <div class="menu-rule"></div>
-    ${item('move-up', 'up', 'Move up')}
-    ${item('move-down', 'down', 'Move down')}
     ${state.prefs.lists.length > 1 ? item('move-list', 'move', 'Move to list…') : ''}
     <div class="menu-rule"></div>
     ${item('archive', 'archive', 'Archive')}
     ${item('delete', 'trash', 'Delete', 'danger')}
+  </div>`
+}
+
+function botChatPicker(state: UiState, todo: Todo, bindChat: BindChatState, now: number): string {
+  const unbindBtn = todo.botChat
+    ? `<button class="text-button danger" type="button" data-act="unbind-chat" data-id="${e(todo.id)}">Unbind</button>`
+    : ''
+  const remoteHint = todo.bot?.server
+    ? `<div class="muted bind-chat-hint">远程 Bot「${e(todo.bot.name)} · ${e(todo.bot.server)}」暂不支持选择本地对话，以下仅列出本机 Bot 对话。</div>`
+    : ''
+  const botNames = [...new Set([...state.bots.map((b) => b.name), ...state.botChats.map((c) => c.botName)])]
+  const botPills =
+    botNames.length > 0
+      ? `<div class="bind-bots" role="tablist" aria-label="Filter chats by local bot">
+          <button class="bot-pill${bindChat.bot === '' ? ' active' : ''}" type="button" data-act="bind-chat-bot" data-value="" data-id="${e(todo.id)}">All</button>
+          ${botNames
+            .map(
+              (name) =>
+                `<button class="bot-pill${bindChat.bot === name ? ' active' : ''}" type="button" data-act="bind-chat-bot" data-value="${e(name)}" data-id="${e(todo.id)}">${e(name)}</button>`
+            )
+            .join('')}
+        </div>`
+      : ''
+
+  const visible = filterBotChats(state.botChats, bindChat)
+  let body = ''
+  if (state.botChatsLoading && !state.botChatsLoaded) {
+    body = '<div class="muted bind-empty">Loading local Bot chats…</div>'
+  } else if (state.botChats.length === 0) {
+    body = '<div class="muted bind-empty">No active local Bot chats found. Click refresh to retry.</div>'
+  } else if (visible.length === 0) {
+    body = `<div class="muted bind-empty">${bindChat.query.trim() ? 'No Bot chat matches your search.' : 'No active chats for this bot.'}</div>`
+  } else {
+    body = `<div class="bind-list" role="listbox" aria-label="Bot Chats">${visible
+      .map((chat) => {
+        const selected =
+          todo.botChat !== undefined &&
+          !todo.botChat.server &&
+          todo.botChat.chatId === chat.id &&
+          todo.botChat.botName.toLowerCase() === chat.botName.toLowerCase()
+        const displayTitle = chat.title?.trim() || (chat.home ? 'Home' : chat.id)
+        const redundantHomeTitle = chat.home === true && displayTitle.toLowerCase() === 'home'
+        const age = chat.lastActivityAt !== undefined ? `<span class="chat-age">${e(ageOf(chat.lastActivityAt, now))}</span>` : ''
+        return `<button class="bind-option${selected ? ' selected' : ''}" type="button" role="option" aria-selected="${selected}" data-act="bind-chat-pick" data-id="${e(todo.id)}" data-bot-name="${e(chat.botName)}" data-chat-id="${e(chat.id)}" title="${e(`${chat.botName} · ${displayTitle}`)}">
+          <span class="bind-num">${e(chat.botName)}</span>
+          ${chat.home ? '<span class="chat-home-badge">Home</span>' : ''}
+          ${redundantHomeTitle ? '<span class="grow"></span>' : `<span class="grow truncate bind-title">${e(displayTitle)}</span>`}
+          ${age}
+        </button>`
+      })
+      .join('')}</div>`
+  }
+
+  return `<div class="section bind-section bind-chat-section">
+    <div class="bind-head">
+      <span class="section-title grow">Bind Bot Chat</span>
+      ${iconButton('bot-chats-refresh', 'refresh', 'Refresh Bot Chats', state.botChatsLoading ? 'disabled' : '', state.botChatsLoading ? 'spin' : '')}
+      ${unbindBtn}
+      ${iconButton('row-close', 'close', 'Close')}
+    </div>
+    ${remoteHint}
+    ${botPills}
+    <input class="field bind-search" type="search" data-input="bind-chat-search" data-id="${e(todo.id)}" value="${e(bindChat.query)}" placeholder="搜索对话标题或 Bot…" aria-label="Search Bot Chats" autocomplete="off" spellcheck="false">
+    ${body}
   </div>`
 }
 
@@ -607,6 +673,9 @@ function deleteSection(todo: Todo): string {
 function sendBubble(state: UiState, todo: Todo, send: SendState): string {
   const choices = botChoicesWithCurrent(state.availableBots, send.bot ?? todo.bot)
   const selectedKey = send.bot ? botOptionKey(send.bot).toLowerCase() : ''
+  const continuable = canContinueTodoChat(todo, send.bot)
+  const isExisting = continuable && send.mode === 'existing'
+  const boundChatTitle = todo.botChat?.title?.trim() || '当前对话'
 
   const targetSection =
     !send.picking && send.bot
@@ -635,15 +704,26 @@ function sendBubble(state: UiState, todo: Todo, send: SendState): string {
                 .join('')}</div>`
         }`
 
+  const modeSection = continuable
+    ? `<div class="send-mode-row">
+        <div class="send-mode-switch" role="radiogroup" aria-label="发送方式">
+          <button class="send-mode-btn${isExisting ? ' active' : ''}" type="button" role="radio" aria-checked="${isExisting}" data-act="send-mode" data-id="${e(todo.id)}" data-value="existing" ${send.sending ? 'disabled' : ''}>续发当前对话</button>
+          <button class="send-mode-btn${!isExisting ? ' active' : ''}" type="button" role="radio" aria-checked="${!isExisting}" data-act="send-mode" data-id="${e(todo.id)}" data-value="new" ${send.sending ? 'disabled' : ''}>另开新聊天</button>
+        </div>
+        ${isExisting ? `<div class="send-chat-summary" title="${e(boundChatTitle)}">${icon('chat')}<span class="truncate">${e(boundChatTitle)}</span></div>` : ''}
+      </div>`
+    : ''
+
   return `<div class="section send-bubble" data-id="${e(todo.id)}">
     ${targetSection}
+    ${modeSection}
     <input class="field send-note-input" type="text" data-input="send-note" data-id="${e(todo.id)}" value="${e(send.note)}" placeholder="补充说明（可选，直接回车发送）" aria-label="补充说明" autocomplete="off" ${send.sending ? 'disabled' : ''}>
     <div class="send-bubble-foot">
       <label class="send-open-check">
         <input type="checkbox" data-input="send-open-after" data-id="${e(todo.id)}"${send.openAfterSend ? ' checked' : ''}${send.sending ? ' disabled' : ''}>
-        <span>发完立即跳到新聊天</span>
+        <span>${isExisting ? '发完立即跳到该对话' : '发完立即跳到新聊天'}</span>
       </label>
-      <button class="button primary send-submit" type="button" data-act="send-submit" data-id="${e(todo.id)}" ${!send.bot || send.sending ? 'disabled' : ''}>${send.sending ? '发送中…' : '发送 ✈'}</button>
+      <button class="button primary send-submit" type="button" data-act="send-submit" data-id="${e(todo.id)}" ${!send.bot || send.sending ? 'disabled' : ''}>${send.sending ? '发送中…' : isExisting ? '续发 ✈' : '发送 ✈'}</button>
     </div>
   </div>`
 }
@@ -695,10 +775,14 @@ function botChatStrip(todo: Todo): string {
   if (!chat || isBotChatCoveredByItem(todo)) {
     return ''
   }
-  const label = chat.server ? `${chat.botName} (${chat.server}) · 新聊天` : `${chat.botName} · 新聊天`
+  const chatTitle = chat.title?.trim()
+  const suffix = chatTitle || '新聊天'
+  const label = chat.server ? `${chat.botName} (${chat.server}) · ${suffix}` : `${chat.botName} · ${suffix}`
   const tip = chat.server
-    ? `远程 Bot ${chat.botName}（${chat.server}）新聊天`
-    : `打开 ${chat.botName} 的新聊天${chat.title ? `：${chat.title}` : ''}`
+    ? `远程 Bot ${chat.botName}（${chat.server}）${chatTitle ? `：${chatTitle}` : '新聊天'}`
+    : chatTitle
+      ? `打开 ${chat.botName} 对话：${chatTitle}`
+      : `打开 ${chat.botName} 的新聊天`
   return `<div class="bot-chat-strip">
     <button class="bot-chat-link" type="button" data-act="open-bot-chat" data-id="${e(todo.id)}" title="${e(tip)}" aria-label="${e(tip)}">
       ${icon('chat')}
@@ -706,6 +790,18 @@ function botChatStrip(todo: Todo): string {
       <span class="bot-chat-arrow" aria-hidden="true">↗</span>
     </button>
   </div>`
+}
+
+function sendTooltipOf(todo: Todo): string {
+  const chat = todo.botChat
+  if (chat?.chatId && !chat.server) {
+    const chatTitle = chat.title?.trim()
+    return chatTitle ? `续发到 ${chat.botName} · ${chatTitle}` : `续发到 ${chat.botName} 对话`
+  }
+  if (todo.bot) {
+    return `发给 ${todo.bot.name}`
+  }
+  return '发给 Bot'
 }
 
 const FOLD_LINES = 8
@@ -756,24 +852,26 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
       ? sendBubble(state, todo, action.send)
       : action?.kind === 'bind'
         ? botItemPicker(state, action.bind, todo.botItem, { mode: 'row', id: todo.id })
-        : action?.kind === 'move'
-          ? moveSection(state, todo)
-          : action?.kind === 'card-color'
-            ? cardColorSection(todo)
-            : action?.kind === 'delete'
-              ? deleteSection(todo)
-              : ''
+        : action?.kind === 'bind-chat'
+          ? botChatPicker(state, todo, action.bindChat, now)
+          : action?.kind === 'move'
+            ? moveSection(state, todo)
+            : action?.kind === 'card-color'
+              ? cardColorSection(todo)
+              : action?.kind === 'delete'
+                ? deleteSection(todo)
+                : ''
   const long = isLong(todo.text)
   const folded = long && !state.expanded.includes(todo.id)
   const classes = ['row', `priority-${priority}`, todo.color ? `cc-${todo.color}` : '', todo.done ? 'done' : '', archived ? 'archived' : '', action ? 'active' : '']
     .filter(Boolean)
     .join(' ')
-  const sendLabel = todo.bot ? `发给 ${todo.bot.name} ✈` : '发给 Bot ✈'
+  const sendTip = sendTooltipOf(todo)
   return `<li class="${classes}" data-id="${e(todo.id)}">
     ${archived ? '<span class="grip-space"></span>' : `<span class="grip" draggable="true" role="button" tabindex="0" data-drag="${e(todo.id)}" title="Drag to re-order (or focus and press ↑ ↓)" aria-label="Re-order &quot;${e(title)}&quot;: drag, or press the up and down arrow keys">${icon('grip')}</span>`}
     <div class="row-main">
       <div class="row-actions anchor">
-        ${archived ? '' : `<button class="send-trigger${action?.kind === 'send' ? ' active' : ''}" type="button" data-act="send-toggle" data-id="${e(todo.id)}" aria-expanded="${action?.kind === 'send'}" title="${e(sendLabel)}"><span class="truncate">${e(sendLabel)}</span></button>`}
+        ${archived ? '' : `<button class="icon-button send-trigger${action?.kind === 'send' ? ' active' : ''}" type="button" data-act="send-toggle" data-id="${e(todo.id)}" aria-expanded="${action?.kind === 'send'}" title="${e(sendTip)}" aria-label="${e(sendTip)}">${icon('send')}</button>`}
         ${archived ? '' : iconButton('done', todo.done ? 'undo' : 'check', `${todo.done ? 'Reopen' : 'Mark done'} "${title}"`, `data-id="${e(todo.id)}"`)}
         ${iconButton('menu', 'more', `Actions for "${title}"`, `data-id="${e(todo.id)}" aria-expanded="${action?.kind === 'menu'}"`)}
         ${action?.kind === 'menu' ? menu(state, todo) : ''}

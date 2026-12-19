@@ -15,9 +15,11 @@ import {
   addList,
   addTodo,
   bindingFromItem,
+  bindTodoChat,
   bindTodoItem,
   botChoicesWithCurrent,
   botOptionKey,
+  canContinueTodoChat,
   currentList,
   EMPTY_BIND,
   EMPTY_FORM,
@@ -39,8 +41,12 @@ import {
   setArchived,
   setDone,
   setList,
+  setSendBubbleBot,
+  setSendBubbleMode,
+  startBindChat,
   startSendBubble,
   toggled,
+  unbindTodoChat,
   unbindTodoItem,
   updateTodo,
   visibleDoneTodos,
@@ -282,7 +288,7 @@ function save(key: string, value: unknown): void {
 
 let refState: RefState = { prefixes: {}, next: {} }
 
-function setTodos(todos: Todo[]): void {
+function setTodos(todos: Todo[]): Promise<void> {
   const given = withRefs(todos, refState)
   if (given.changed) {
     refState = given.state
@@ -292,8 +298,9 @@ function setTodos(todos: Todo[]): void {
   state.todos = given.todos
   const change = diffTodos(before, state.todos)
   if (!isEmptyChange(change, before)) {
-    void storeChange(change)
+    return storeChange(change)
   }
+  return Promise.resolve()
 }
 
 let pendingChanges = 0
@@ -444,6 +451,38 @@ async function loadBotItems(refresh = false, announce = false): Promise<void> {
   }
 }
 
+async function loadBotChats(refresh = false, announce = false): Promise<void> {
+  if (state.botChatsLoading) {
+    return
+  }
+  state.botChatsLoading = true
+  if (state.row?.kind === 'bind-chat') {
+    render(['list'])
+  }
+
+  const outcome = await ask(orca.plugin.request('botChats.list', { refresh }))
+  state.botChatsLoading = false
+  if (outcome.ok) {
+    state.bots = outcome.bots
+    state.botChats = outcome.chats
+    state.botChatsLoaded = true
+    if (state.row?.kind === 'bind-chat' && state.row.bindChat.bot) {
+      const targetBot = state.row.bindChat.bot.toLowerCase()
+      const canonical = outcome.bots.find((b) => b.name.toLowerCase() === targetBot)?.name ?? ''
+      state.row = { ...state.row, bindChat: { ...state.row.bindChat, bot: canonical } }
+    }
+    render(['list'])
+    if (announce) {
+      showToast('neutral', `Loaded ${outcome.chats.length} active chats from ${outcome.bots.length} local ${outcome.bots.length === 1 ? 'bot' : 'bots'}.`)
+    }
+  } else {
+    render(['list'])
+    if (announce) {
+      showToast('danger', `Could not load Bot chats: ${outcome.error}`)
+    }
+  }
+}
+
 async function openBotItem(todo: Todo): Promise<void> {
   const binding = todo.botItem
   if (!binding) {
@@ -492,9 +531,12 @@ async function submitSendToBot(todoId: string): Promise<void> {
   if (!send.bot || send.sending) {
     return
   }
+  const todo = todoOf(todoId)
   const selectedBot = send.bot
   const openAfterSend = send.openAfterSend
   const note = send.note
+  const isExisting = Boolean(todo && send.mode === 'existing' && canContinueTodoChat(todo, selectedBot))
+  const targetChatId = isExisting ? todo?.botChat?.chatId : undefined
   setPrefs({
     sendOpenAfter: openAfterSend,
     lastSendBot: botOptionKey(selectedBot)
@@ -507,7 +549,9 @@ async function submitSendToBot(todoId: string): Promise<void> {
       todoId,
       bot: selectedBot,
       ...(note.trim() ? { note: note.trim() } : {}),
-      openAfterSend
+      openAfterSend,
+      mode: isExisting ? 'existing' : 'new',
+      ...(targetChatId ? { targetChatId } : {})
     })
   )
   if (!outcome.ok) {
@@ -1235,12 +1279,6 @@ function onAct(act: string, target: HTMLElement): void {
         render()
       }
       return
-    case 'move-up':
-    case 'move-down':
-      if (todo) {
-        reorder(nudgeTodo(state.todos, shownTodos(), todo.id, act === 'move-up' ? 'up' : 'down'))
-      }
-      return
     case 'menu':
       if (todo) {
         state.row = state.row?.kind === 'menu' && state.row.id === todo.id ? null : { kind: 'menu', id: todo.id }
@@ -1260,6 +1298,53 @@ function onAct(act: string, target: HTMLElement): void {
           }
           document.querySelector<HTMLInputElement>(`[data-input="bind-search"][data-id="${todo.id}"]`)?.focus()
         }
+      }
+      return
+    case 'bind-chat':
+      if (todo) {
+        const closing = state.row?.kind === 'bind-chat' && state.row.id === todo.id
+        state.row = closing ? null : { kind: 'bind-chat', id: todo.id, bindChat: startBindChat(todo, state.bots) }
+        state.popover = null
+        render(['header', 'list'])
+        if (!closing) {
+          void loadBotChats(true, false)
+          document.querySelector<HTMLInputElement>(`[data-input="bind-chat-search"][data-id="${todo.id}"]`)?.focus()
+        }
+      }
+      return
+    case 'bot-chats-refresh':
+      return void loadBotChats(true, true)
+    case 'bind-chat-bot':
+      if (state.row?.kind === 'bind-chat' && state.row.id === todo?.id) {
+        state.row = { ...state.row, bindChat: { ...state.row.bindChat, bot: value } }
+        render(['list'])
+      }
+      return
+    case 'bind-chat-pick': {
+      const chatId = target.dataset.chatId ?? ''
+      const botName = target.dataset.botName ?? ''
+      const found = state.botChats.find(
+        (chat) => chat.id === chatId && chat.botName.toLowerCase() === botName.toLowerCase()
+      )
+      if (todo && found) {
+        const saved = setTodos(bindTodoChat(state.todos, todo.id, found, Date.now()))
+        state.row = null
+        render()
+        showToast('success', `已绑定 ${found.botName} · ${found.title?.trim() || (found.home ? 'Home' : found.id)}`)
+        void saved.then(() => loadBotItems(true, false))
+      }
+      return
+    }
+    case 'unbind-chat':
+      if (todo && todo.botChat) {
+        const before = state.todos
+        const label = todo.botChat.title?.trim()
+          ? `${todo.botChat.botName} · ${todo.botChat.title.trim()}`
+          : todo.botChat.botName
+        setTodos(unbindTodoChat(before, todo.id))
+        state.row = null
+        render()
+        showToast('neutral', `已解绑对话 ${label}。`, before)
       }
       return
     case 'bind-bot':
@@ -1336,10 +1421,16 @@ function onAct(act: string, target: HTMLElement): void {
         const found = choices.find((b) => botOptionKey(b).toLowerCase() === value.toLowerCase())
         if (found) {
           setPrefs({ lastSendBot: botOptionKey(found) })
-          state.row = { ...state.row, send: { ...state.row.send, bot: found } }
+          state.row = { ...state.row, send: setSendBubbleBot(todo, state.row.send, found) }
           render(['list'])
           document.querySelector<HTMLInputElement>(`[data-input="send-note"][data-id="${todo.id}"]`)?.focus()
         }
+      }
+      return
+    case 'send-mode':
+      if (todo && state.row?.kind === 'send' && state.row.id === todo.id && (value === 'existing' || value === 'new')) {
+        state.row = { ...state.row, send: setSendBubbleMode(todo, state.row.send, value) }
+        render(['list'])
       }
       return
     case 'send-submit':
@@ -1494,6 +1585,12 @@ function onInput(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
     case 'bind-search':
       if (state.row?.kind === 'bind') {
         state.row = { ...state.row, bind: { ...state.row.bind, query: field.value } }
+        render(['list'])
+      }
+      return
+    case 'bind-chat-search':
+      if (state.row?.kind === 'bind-chat') {
+        state.row = { ...state.row, bindChat: { ...state.row.bindChat, query: field.value } }
         render(['list'])
       }
       return

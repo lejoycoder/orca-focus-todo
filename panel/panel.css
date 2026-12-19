@@ -890,6 +890,7 @@ button:disabled {
    details, the Bot Item card, the chat backlink, the rest of the text) has the card's whole width. */
 .row-actions {
   float: right;
+  align-items: center;
   gap: 0;
   margin: -3px -2px 0 6px;
 }
@@ -2087,45 +2088,33 @@ body.is-dragging .cat-pill[data-drop-list] {
   font-size: 11.5px;
 }
 
-.row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.send-trigger {
-  display: inline-flex;
-  align-items: center;
-  max-width: 112px;
-  height: 22px;
-  padding: 0 7px;
-  margin-right: 2px;
-  border: 1px solid var(--edge);
-  border-radius: 999px;
-  background: var(--orca-background);
-  color: var(--dim);
-  font-size: 11px;
-  font-weight: 500;
-  opacity: 0.78;
-  transition:
-    background 0.12s,
-    border-color 0.12s,
-    color 0.12s,
-    opacity 0.12s;
-}
-
-.row:hover .send-trigger,
-.row.active .send-trigger,
-.send-trigger:focus-visible,
-.send-trigger.active {
+.row-actions .send-trigger.active {
   opacity: 1;
-}
-
-.send-trigger:hover,
-.send-trigger.active {
-  border-color: var(--orca-ring);
   background: var(--subtle-strong);
   color: var(--orca-foreground);
+}
+
+.bind-chat-hint {
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.chat-home-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--medium) 18%, transparent);
+  color: var(--medium);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.chat-age {
+  flex: none;
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .meta-item.bot-chip {
@@ -2156,6 +2145,7 @@ body.is-dragging .cat-pill[data-drop-list] {
   align-items: center;
   gap: 6px;
   max-width: 100%;
+  min-width: 0;
   min-height: 26px;
   padding: 3px 9px 3px 8px;
   border: 1px solid color-mix(in srgb, var(--medium) 38%, var(--edge));
@@ -2168,6 +2158,10 @@ body.is-dragging .cat-pill[data-drop-list] {
   transition:
     background 0.12s,
     border-color 0.12s;
+}
+
+.bot-chat-label {
+  min-width: 0;
 }
 
 .bot-chat-link:hover,
@@ -2246,6 +2240,62 @@ body.is-dragging .cat-pill[data-drop-list] {
 .send-empty {
   font-size: 12px;
   padding: 2px 0;
+}
+
+.send-mode-row {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.send-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--orca-background);
+}
+
+.send-mode-btn {
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--dim);
+  white-space: nowrap;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+
+.send-mode-btn:hover:not(:disabled) {
+  color: var(--orca-foreground);
+}
+
+.send-mode-btn.active {
+  background: var(--subtle-strong);
+  color: var(--orca-foreground);
+}
+
+.send-chat-summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.send-chat-summary .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--medium);
 }
 
 .send-note-input {

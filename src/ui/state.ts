@@ -25,7 +25,7 @@ import {
   type Todo,
   type TodoList
 } from '../core/types.ts'
-import type { AvailableBot, BotItemInfo, LocalBot } from '../worker/botItems.ts'
+import type { AvailableBot, BotChatInfo, BotItemInfo, LocalBot } from '../worker/botItems.ts'
 
 export { cleanTitle, DEFAULT_TITLE, MAX_TITLE_LENGTH, type TodoList }
 
@@ -213,17 +213,33 @@ export function botChoicesWithCurrent(
   return result
 }
 
+export type SendMode = 'existing' | 'new'
+
 export interface SendState {
   /** Selected target Bot (locked to todo.bot when bound, or preselected when unbound). */
   bot?: BotBinding
   /** Whether the Bot selector list is expanded (false when locked to bound todo.bot). */
   picking: boolean
+  /** `'existing'` continues the bound local `todo.botChat`; `'new'` opens a brand-new chat. */
+  mode: SendMode
   /** Optional single-line extra instructions. */
   note: string
-  /** Whether to immediately open the new chat after sending. */
+  /** Whether to immediately open the chat after sending. */
   openAfterSend: boolean
   /** Whether a send request is currently in flight. */
   sending: boolean
+}
+
+/** Whether `todo` has a local bound chat that `bot` can continue sending into. */
+export function canContinueTodoChat(todo: Todo, bot?: BotBinding): boolean {
+  const chat = todo.botChat
+  if (!chat?.chatId || chat.server || !bot || bot.server) {
+    return false
+  }
+  if (chat.botId && bot.id) {
+    return chat.botId === bot.id
+  }
+  return chat.botName.toLowerCase() === bot.name.toLowerCase()
 }
 
 export function startSendBubble(
@@ -231,10 +247,26 @@ export function startSendBubble(
   availableBots: readonly AvailableBot[],
   prefs: Pick<Prefs, 'sendOpenAfter' | 'lastSendBot'>
 ): SendState {
+  const localChat = todo.botChat?.chatId && !todo.botChat.server ? todo.botChat : undefined
+  if (localChat) {
+    const bot: BotBinding =
+      todo.bot && !todo.bot.server && todo.bot.name.toLowerCase() === localChat.botName.toLowerCase()
+        ? { ...todo.bot, ...(todo.bot.id ? {} : localChat.botId ? { id: localChat.botId } : {}) }
+        : { name: localChat.botName, ...(localChat.botId ? { id: localChat.botId } : {}) }
+    return {
+      bot,
+      picking: false,
+      mode: 'existing',
+      note: '',
+      openAfterSend: prefs.sendOpenAfter,
+      sending: false
+    }
+  }
   if (todo.bot) {
     return {
       bot: todo.bot,
       picking: false,
+      mode: 'new',
       note: '',
       openAfterSend: prefs.sendOpenAfter,
       sending: false
@@ -250,9 +282,25 @@ export function startSendBubble(
   return {
     ...(picked ? { bot: bindingFromAvailableBot(picked) } : {}),
     picking: true,
+    mode: 'new',
     note: '',
     openAfterSend: prefs.sendOpenAfter,
     sending: false
+  }
+}
+
+export function setSendBubbleBot(todo: Todo, send: SendState, bot: BotBinding): SendState {
+  return {
+    ...send,
+    bot,
+    mode: canContinueTodoChat(todo, bot) ? send.mode : 'new'
+  }
+}
+
+export function setSendBubbleMode(todo: Todo, send: SendState, mode: SendMode): SendState {
+  return {
+    ...send,
+    mode: mode === 'existing' && canContinueTodoChat(todo, send.bot) ? 'existing' : 'new'
   }
 }
 
@@ -349,11 +397,35 @@ export const EMPTY_BIND: BindState = {
   showClosed: false
 }
 
+/** State of the Bot Chat binding picker on a row. */
+export interface BindChatState {
+  /** Filter by local bot name; empty string means all local bots. */
+  bot: string
+  /** Filter by chat title, bot name, lastAsked, or chat id. */
+  query: string
+}
+
+export function startBindChat(todo: Todo, localBots: readonly LocalBot[]): BindChatState {
+  const candidate =
+    (todo.botChat && !todo.botChat.server ? todo.botChat.botName : undefined) ??
+    (todo.bot && !todo.bot.server ? todo.bot.name : undefined) ??
+    ''
+  if (!candidate) {
+    return { bot: '', query: '' }
+  }
+  if (localBots.length === 0) {
+    return { bot: candidate, query: '' }
+  }
+  const matched = localBots.find((b) => b.name.toLowerCase() === candidate.toLowerCase())
+  return { bot: matched?.name ?? '', query: '' }
+}
+
 /** What is open under one task. One task at a time, and one thing under it. */
 export type RowAction =
   | { kind: 'menu' | 'delete' | 'move' | 'card-color'; id: string }
   | { kind: 'edit'; id: string; form: TaskForm }
   | { kind: 'bind'; id: string; bind: BindState }
+  | { kind: 'bind-chat'; id: string; bindChat: BindChatState }
   | { kind: 'send'; id: string; send: SendState }
 
 export interface Toast {
@@ -381,6 +453,10 @@ export interface UiState {
   botItems: BotItemInfo[]
   botItemsLoaded: boolean
   botItemsLoading: boolean
+  /** Active local Bot chats for manual Bot Chat binding. */
+  botChats: BotChatInfo[]
+  botChatsLoaded: boolean
+  botChatsLoading: boolean
   /** Whether the search box is showing; the header's search icon opens it. */
   searching: boolean
   /** The form for a new task, when the header's + opened it. */
@@ -417,6 +493,9 @@ export function initialState(): UiState {
     botItems: [],
     botItemsLoaded: false,
     botItemsLoading: false,
+    botChats: [],
+    botChatsLoaded: false,
+    botChatsLoading: false,
     searching: false,
     adding: false,
     draft: EMPTY_FORM,
@@ -513,6 +592,57 @@ export function filterBotItems(
   const closed = matched.filter((item) => CLOSED_STATUSES.has(item.status))
   const visible = rawQuery || bind.showClosed ? [...open, ...closed] : open
   return { open, closed, visible }
+}
+
+export function bindTodoChat(todos: readonly Todo[], id: string, chat: BotChatInfo, now: number): Todo[] {
+  const title = chat.title?.trim() || (chat.home ? 'Home' : undefined)
+  const botChat: BotChatLink = {
+    botName: chat.botName,
+    ...(chat.botId ? { botId: chat.botId } : {}),
+    chatId: chat.id,
+    ...(title ? { title } : {}),
+    sentAt: now
+  }
+  const bot: BotBinding = {
+    name: chat.botName,
+    ...(chat.botId ? { id: chat.botId } : {})
+  }
+  return todos.map((todo) => (todo.id === id ? { ...todo, bot, botChat } : todo))
+}
+
+export function unbindTodoChat(todos: readonly Todo[], id: string): Todo[] {
+  return todos.map((todo) => {
+    if (todo.id !== id || !todo.botChat) {
+      return todo
+    }
+    const { botChat: _botChat, ...rest } = todo
+    return rest
+  })
+}
+
+export function filterBotChats(chats: readonly BotChatInfo[], bindChat: BindChatState): BotChatInfo[] {
+  const botFilter = bindChat.bot.trim().toLowerCase()
+  const query = bindChat.query.trim().toLowerCase()
+  return chats
+    .filter((chat) => {
+      if (chat.closed === true) {
+        return false
+      }
+      if (botFilter && chat.botName.toLowerCase() !== botFilter) {
+        return false
+      }
+      if (!query) {
+        return true
+      }
+      return (
+        (chat.title ?? '').toLowerCase().includes(query) ||
+        chat.botName.toLowerCase().includes(query) ||
+        (chat.lastAsked ?? '').toLowerCase().includes(query) ||
+        chat.id.toLowerCase().includes(query) ||
+        (chat.home === true && 'home'.includes(query))
+      )
+    })
+    .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.botName.localeCompare(b.botName))
 }
 
 // --- the task list -------------------------------------------------------------------------

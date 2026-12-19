@@ -1427,3 +1427,239 @@ test('botChat.send -> poll auto-binds local chat Bot Item, respects manual unbin
     }
   })
 })
+
+test('botChats.list returns active local bot chats excluding closed chats and caches until refresh', async () => {
+  await withStoreDir(async (storeDir) => {
+    let chatListCalls = 0
+    const chatsCli: OrcaCli = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return {
+          bots: [
+            { id: 'b-star', name: '小星', agent: 'antigravity', paused: false },
+            { id: 'b-remote', name: '副机管家', agent: 'pi', paused: false, server: { name: 'office-laptop' } }
+          ]
+        }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        chatListCalls++
+        return {
+          bot: '小星',
+          chats: [
+            { id: 'c-closed', title: '旧关闭聊', lastActivityAt: 900, closed: true },
+            { id: 'c-home', title: 'Home', lastActivityAt: 100, home: true },
+            { id: 'c-active', title: '激光切割样本匹配', lastActivityAt: 500, home: false }
+          ]
+        }
+      }
+      return {}
+    }
+
+    const host = mockHost({ storage: { todos: [] } })
+    const worker = await mountWorker(createWorker(chatsCli, quiet(storeDir)), { host })
+    try {
+      const first = await worker.request('botChats.list', {})
+      assert.ok(first.ok)
+      assert.deepEqual(first.bots.map((b) => b.name), ['小星'])
+      assert.deepEqual(first.chats.map((c) => c.id), ['c-active', 'c-home'])
+      assert.equal(chatListCalls, 1)
+
+      // Cached hit without refresh.
+      const cached = await worker.request('botChats.list', {})
+      assert.ok(cached.ok)
+      assert.equal(chatListCalls, 1)
+
+      // Explicit refresh re-queries CLI.
+      const refreshed = await worker.request('botChats.list', { refresh: true })
+      assert.ok(refreshed.ok)
+      assert.equal(chatListCalls, 2)
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+test('botChat.send supports existing mode (--chat <chatId>, preserves title/autoBindSuppressed, friendly closed error) and new mode (--chat new)', async () => {
+  await withStoreDir(async (storeDir) => {
+    const calls: string[][] = []
+    let failClosed = false
+    let capturedBodyPath = ''
+
+    const continueCli: OrcaCli = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        capturedBodyPath = args[args.indexOf('--body-file') + 1]
+        if (failClosed) {
+          throw new Error('target chat c-bound-1 is closed')
+        }
+        const chatArg = args[args.indexOf('--chat') + 1]
+        if (chatArg === 'new') {
+          return { messageId: 'msg-fresh', chat: { id: 'c-fresh-2', title: 'focus-todo: 新对话' } }
+        }
+        return { messageId: 'msg-cont-1' }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === 'open') {
+        return { opened: true }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        return { bot: '小星', chats: [{ id: 'c-bound-1', title: '激光切割样本匹配', lastActivityAt: 100 }] }
+      }
+      return {}
+    }
+
+    const botWorkspaces = [
+      { id: 'ws-star', kind: 'folder', name: '小星', project: null, path: 'C:\\Users\\me\\.orca\\bots\\bot-4', branch: null, hostId: 'local' }
+    ]
+    const initialTodos: Todo[] = [
+      {
+        id: 't1',
+        text: '核对激光切割样本匹配参数',
+        done: false,
+        createdAt: 10,
+        bot: { name: '小星', id: 'b-star' },
+        botChat: {
+          botName: '小星',
+          botId: 'b-star',
+          chatId: 'c-bound-1',
+          title: '激光切割样本匹配',
+          sentAt: 50,
+          autoBindSuppressed: true
+        }
+      }
+    ]
+    const host = mockHost({
+      storage: { todos: initialTodos as never },
+      results: {
+        'workspace.list': { workspaces: botWorkspaces, truncated: false },
+        'workspace.open': { opened: true }
+      }
+    })
+    const worker = await mountWorker(createWorker(continueCli, quiet(storeDir)), { host })
+    try {
+      // 1. Continue existing chat: passes --chat c-bound-1 (NOT new), skips bot chats diff, preserves title & autoBindSuppressed, opens c-bound-1.
+      const continued = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'existing',
+        targetChatId: 'c-bound-1',
+        note: '补充 2mm 样本数据',
+        openAfterSend: true
+      })
+      assert.ok(continued.ok)
+      assert.equal(continued.opened, 'chat')
+      assert.equal(continued.botChat.chatId, 'c-bound-1')
+      assert.equal(continued.botChat.title, '激光切割样本匹配')
+      assert.equal(continued.botChat.autoBindSuppressed, true)
+      assert.equal(continued.botChat.messageId, 'msg-cont-1')
+      assert.equal(existsSync(capturedBodyPath), false)
+
+      const sendCall = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.equal(sendCall[sendCall.indexOf('--chat') + 1], 'c-bound-1')
+      assert.ok(!calls.some((c) => c[0] === 'bot' && c[1] === 'chats' && c[2] === '--bot'))
+      assert.equal(calls.filter((c) => c[0] === 'bot' && c[1] === 'chats' && c[2] === 'open' && c[3] === 'c-bound-1').length, 2)
+
+      let disk = await readStoreFile(storeDir)
+      assert.equal(disk?.todos[0].botChat?.chatId, 'c-bound-1')
+      assert.equal(disk?.todos[0].botChat?.title, '激光切割样本匹配')
+      assert.equal(disk?.todos[0].botChat?.autoBindSuppressed, true)
+      assert.equal(disk?.todos[0].botChat?.messageId, 'msg-cont-1')
+
+      // 2. Closed target chat returns friendly error suggesting 另开新聊天 and cleans temp file.
+      failClosed = true
+      const closedRes = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'existing',
+        targetChatId: 'c-bound-1',
+        openAfterSend: false
+      })
+      assert.equal(closedRes.ok, false)
+      if (!closedRes.ok) {
+        assert.match(closedRes.error, /已关闭|不可用/)
+        assert.match(closedRes.error, /另开新聊天/)
+      }
+      assert.equal(existsSync(capturedBodyPath), false)
+
+      // 3. Explicit mode: 'new' sends --chat new, replaces botChat, and clears autoBindSuppressed.
+      failClosed = false
+      calls.length = 0
+      const fresh = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(fresh.ok)
+      assert.equal(fresh.botChat.chatId, 'c-fresh-2')
+      assert.equal(fresh.botChat.autoBindSuppressed, undefined)
+      const newSendCall = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.equal(newSendCall[newSendCall.indexOf('--chat') + 1], 'new')
+
+      disk = await readStoreFile(storeDir)
+      assert.equal(disk?.todos[0].botChat?.chatId, 'c-fresh-2')
+      assert.equal(disk?.todos[0].botChat?.autoBindSuppressed, undefined)
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+test('manual Bot Chat bind followed by botItems.refresh immediately auto-binds an existing Bot Item in that chat', async () => {
+  await withStoreDir(async (storeDir) => {
+    const manualBindCli: OrcaCli = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { bots: [{ id: 'b-star', name: '小星', agent: 'antigravity', paused: false }] }
+      }
+      if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
+        return {
+          botId: 'b-star',
+          botName: '小星',
+          items: [
+            {
+              uid: 'u-42',
+              number: 42,
+              owner: { botId: 'b-star', name: '小星' },
+              title: '激光切割样本匹配',
+              status: 'in_progress',
+              chat: { id: 'c-star-2', title: '激光切割样本匹配' },
+              updatedAt: 500
+            }
+          ]
+        }
+      }
+      return {}
+    }
+
+    const before: Todo[] = [
+      {
+        id: 't1',
+        text: '复核样本匹配参数',
+        done: false,
+        createdAt: 10,
+        botChat: { botName: '小星', botId: 'b-star', chatId: 'c-old', sentAt: 10, autoBindSuppressed: true }
+      }
+    ]
+    const host = mockHost({ storage: { todos: before as never } })
+    const worker = await mountWorker(createWorker(manualBindCli, quiet(storeDir)), { host })
+    try {
+      // Simulate panel manual Bind Bot Chat picking c-star-2 (clears autoBindSuppressed and syncs todo.bot).
+      const afterManualBind: Todo[] = [
+        {
+          ...before[0],
+          bot: { name: '小星', id: 'b-star' },
+          botChat: { botName: '小星', botId: 'b-star', chatId: 'c-star-2', title: '激光切割样本匹配', sentAt: 200 }
+        }
+      ]
+      assert.deepEqual(await worker.request('todos.change', diffTodos(before, afterManualBind)), { ok: true })
+      const refreshed = await worker.request('botItems.refresh')
+      assert.equal(refreshed.ok, true)
+
+      const disk = await readStoreFile(storeDir)
+      assert.deepEqual(disk?.todos[0].bot, { name: '小星', id: 'b-star' })
+      assert.equal(disk?.todos[0].botChat?.chatId, 'c-star-2')
+      assert.equal(disk?.todos[0].botItem?.itemNumber, 42)
+      assert.equal(disk?.todos[0].botItem?.chatId, 'c-star-2')
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})

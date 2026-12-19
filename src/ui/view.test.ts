@@ -3,7 +3,16 @@ import { assert, test } from 'orca/testing'
 import { matchSlash } from '../core/slash.ts'
 import type { Todo } from '../core/types.ts'
 import type { AvailableBot } from '../worker/botItems.ts'
-import { DEFAULT_PREFS, EMPTY_FORM, formOf, initialState, startSendBubble, type UiState } from './state.ts'
+import {
+  DEFAULT_PREFS,
+  EMPTY_FORM,
+  formOf,
+  initialState,
+  setSendBubbleMode,
+  startBindChat,
+  startSendBubble,
+  type UiState
+} from './state.ts'
 import { ageOf, composer, filterPopover, header, isLong, list, listsPopover, slashMenu, toast } from './view.ts'
 
 const NOW = 10 * 24 * 60 * 60_000
@@ -249,8 +258,14 @@ test('de-projectized UI: form binds Bot (with remote source), cards show Bot bad
   assert.ok(!listHtml.includes('meta-item project'))
   assert.ok(!listHtml.includes('legacy-hidden'))
   assert.ok(listHtml.includes('meta-item bot-chip'))
-  assert.ok(listHtml.includes('发给 小星 ✈'))
-  assert.ok(listHtml.includes('发给 Bot ✈'))
+  // Compact pure paper-plane icon send button (no bulky text capsule) with dynamic tooltips.
+  assert.ok(!listHtml.includes('发给 小星 ✈'))
+  assert.ok(!listHtml.includes('发给 Bot ✈'))
+  assert.ok(listHtml.includes('class="icon-button send-trigger"'))
+  assert.ok(listHtml.includes('title="续发到 小星 对话"'))
+  assert.ok(listHtml.includes('aria-label="续发到 小星 对话"'))
+  assert.ok(listHtml.includes('title="发给 Bot"'))
+  assert.ok(listHtml.includes('aria-label="发给 Bot"'))
   assert.ok(listHtml.includes('data-act="open-bot-chat" data-id="x1"'))
   assert.ok(listHtml.includes('小星 · 新聊天'))
   assert.ok(listHtml.includes('data-act="open-item" data-id="x1"'))
@@ -261,7 +276,8 @@ test('de-projectized UI: form binds Bot (with remote source), cards show Bot bad
   assert.ok(!menuHtml.includes('data-act="jump"'))
   assert.ok(!menuHtml.includes('data-act="color-pick"'))
 
-  // 3. Scheme B dispatch bubble: bound locked state with 临时换人 + note input + openAfterSend checkbox.
+  // 3. Scheme B dispatch bubble: bound local chat defaults to continue mode with 续发当前对话 / 另开新聊天 switch,
+  // 临时换人 + note input + openAfterSend checkbox.
   const lockedBubble = list(
     stateOf({
       todos: todosWithChat,
@@ -276,12 +292,16 @@ test('de-projectized UI: form binds Bot (with remote source), cards show Bot bad
   assert.ok(lockedBubble.includes('class="section send-bubble"'))
   assert.ok(lockedBubble.includes('data-act="send-switch-bot" data-id="x1"'))
   assert.ok(lockedBubble.includes('临时换人'))
+  assert.ok(lockedBubble.includes('data-act="send-mode" data-id="x1" data-value="existing"'))
+  assert.ok(lockedBubble.includes('data-act="send-mode" data-id="x1" data-value="new"'))
+  assert.ok(lockedBubble.includes('续发当前对话'))
+  assert.ok(lockedBubble.includes('另开新聊天'))
   assert.ok(lockedBubble.includes('data-input="send-note" data-id="x1"'))
   assert.ok(lockedBubble.includes('data-input="send-open-after" data-id="x1" checked'))
-  assert.ok(lockedBubble.includes('发完立即跳到新聊天'))
+  assert.ok(lockedBubble.includes('发完立即跳到该对话'))
   assert.ok(lockedBubble.includes('data-act="send-submit" data-id="x1"'))
 
-  // Picking state (unbound or after clicking 临时换人) shows selectable local & remote bots.
+  // Picking state (unbound or after clicking 临时换人) shows selectable local & remote bots and new-chat label.
   const pickingBubble = list(
     stateOf({
       todos: todosWithChat,
@@ -295,7 +315,153 @@ test('de-projectized UI: form binds Bot (with remote source), cards show Bot bad
   )
   assert.ok(pickingBubble.includes('data-act="send-pick-bot"'))
   assert.ok(pickingBubble.includes('副机管家 (office-laptop)'))
+  assert.ok(!pickingBubble.includes('data-act="send-mode"'))
+  assert.ok(pickingBubble.includes('发完立即跳到新聊天'))
   assert.ok(!pickingBubble.includes('data-input="send-open-after" data-id="x2" checked'))
+})
+
+test('card send icon uses dynamic tooltips, row menu removes Move up/down and adds Bind/Change/Unbind Bot Chat while preserving drag grip', () => {
+  const todos: Todo[] = [
+    {
+      id: 'with-chat-title',
+      text: '有对话标题的任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-1', title: '激光切割样本匹配', sentAt: NOW }
+    },
+    {
+      id: 'with-chat-notitle',
+      text: '无对话标题的任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: 'CEO', id: 'b-ceo' },
+      botChat: { botName: 'CEO', botId: 'b-ceo', chatId: 'c-2', sentAt: NOW }
+    },
+    {
+      id: 'with-bot-only',
+      text: '仅绑 Bot 的任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' }
+    },
+    {
+      id: 'unbound',
+      text: '未绑任务',
+      done: false,
+      createdAt: NOW
+    }
+  ]
+
+  const html = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, sort: 'manual' } }), NOW)
+  // Dynamic tooltips on the compact paper-plane icon button.
+  assert.ok(html.includes('title="续发到 小星 · 激光切割样本匹配" aria-label="续发到 小星 · 激光切割样本匹配"'))
+  assert.ok(html.includes('title="续发到 CEO 对话" aria-label="续发到 CEO 对话"'))
+  assert.ok(html.includes('title="发给 小星" aria-label="发给 小星"'))
+  assert.ok(html.includes('title="发给 Bot" aria-label="发给 Bot"'))
+  // Bot chat backlink shows title when available, and falls back to 新聊天 when missing.
+  assert.ok(html.includes('小星 · 激光切割样本匹配'))
+  assert.ok(html.includes('title="打开 小星 对话：激光切割样本匹配"'))
+  assert.ok(html.includes('CEO · 新聊天'))
+  // Left drag grip stays present and keyboard-focusable.
+  assert.ok(html.includes('class="grip" draggable="true" role="button" tabindex="0" data-drag="with-chat-title"'))
+
+  // Slim row menu on unbound todo: no Move up / Move down, no consecutive rules, offers Bind Bot Chat…
+  const unboundMenu = list(stateOf({ todos, row: { kind: 'menu', id: 'unbound' } }), NOW)
+  assert.ok(!unboundMenu.includes('Move up'))
+  assert.ok(!unboundMenu.includes('Move down'))
+  assert.ok(!unboundMenu.includes('data-act="move-up"'))
+  assert.ok(!unboundMenu.includes('data-act="move-down"'))
+  assert.ok(!unboundMenu.includes('<div class="menu-rule"></div>\n    <div class="menu-rule"></div>'))
+  assert.ok(unboundMenu.includes('data-act="bind-chat" data-id="unbound"'))
+  assert.ok(unboundMenu.includes('Bind Bot Chat…'))
+  assert.ok(!unboundMenu.includes('data-act="unbind-chat"'))
+
+  // Row menu on chat-bound todo offers Change Bot Chat… and Unbind Bot Chat.
+  const boundMenu = list(stateOf({ todos, row: { kind: 'menu', id: 'with-chat-title' } }), NOW)
+  assert.ok(boundMenu.includes('data-act="bind-chat" data-id="with-chat-title"'))
+  assert.ok(boundMenu.includes('Change Bot Chat…'))
+  assert.ok(boundMenu.includes('data-act="unbind-chat" data-id="with-chat-title"'))
+  assert.ok(boundMenu.includes('Unbind Bot Chat'))
+
+  // Switching send bubble to new mode updates checkbox & button text while preserving mode toggle.
+  const newModeSend = setSendBubbleMode(
+    todos[0],
+    startSendBubble(todos[0], availableBots, { sendOpenAfter: true }),
+    'new'
+  )
+  const newModeHtml = list(
+    stateOf({ todos, row: { kind: 'send', id: 'with-chat-title', send: newModeSend } }),
+    NOW
+  )
+  assert.ok(newModeHtml.includes('data-act="send-mode" data-id="with-chat-title" data-value="new"'))
+  assert.ok(newModeHtml.includes('发完立即跳到新聊天'))
+  assert.ok(newModeHtml.includes('>发送 ✈</button>'))
+})
+
+test('Bot Chat binding picker renders local bot filter pills, search box, Home badge, activity age, and remote bot hint', () => {
+  const todos: Todo[] = [
+    {
+      id: 't1',
+      text: '本地任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-star-1', title: '激光切割样本匹配', sentAt: NOW }
+    },
+    {
+      id: 't-remote',
+      text: '副机任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop' }
+    }
+  ]
+  const localBots = [
+    { id: 'b-star', name: '小星' },
+    { id: 'b-ceo', name: 'CEO' }
+  ]
+  const botChats = [
+    { id: 'c-star-1', botId: 'b-star', botName: '小星', title: '激光切割样本匹配', lastActivityAt: minutes(5), home: false },
+    { id: 'c-star-home', botId: 'b-star', botName: '小星', title: 'Home', lastActivityAt: minutes(60), home: true },
+    { id: 'c-ceo-1', botId: 'b-ceo', botName: 'CEO', title: 'Item 302', lastActivityAt: minutes(10), home: false }
+  ]
+
+  const pickerHtml = list(
+    stateOf({
+      todos,
+      bots: localBots,
+      botChats,
+      botChatsLoaded: true,
+      row: { kind: 'bind-chat', id: 't1', bindChat: startBindChat(todos[0], localBots) }
+    }),
+    NOW
+  )
+  assert.ok(pickerHtml.includes('class="section bind-section bind-chat-section"'))
+  assert.ok(pickerHtml.includes('Bind Bot Chat'))
+  assert.ok(pickerHtml.includes('data-act="bind-chat-bot" data-value=""'))
+  assert.ok(pickerHtml.includes('data-act="bind-chat-bot" data-value="小星"'))
+  assert.ok(pickerHtml.includes('data-input="bind-chat-search"'))
+  assert.ok(pickerHtml.includes('data-act="bind-chat-pick" data-id="t1" data-bot-name="小星" data-chat-id="c-star-1"'))
+  assert.ok(pickerHtml.includes('aria-selected="true"'))
+  assert.ok(pickerHtml.includes('chat-home-badge">Home</span>'))
+  assert.ok(pickerHtml.includes('5m ago'))
+  // Filtered to 小星 by default, so CEO chat is not listed until All/CEO is picked.
+  assert.ok(!pickerHtml.includes('data-chat-id="c-ceo-1"'))
+
+  // Remote-bot task shows a clear local-only hint.
+  const remotePickerHtml = list(
+    stateOf({
+      todos,
+      bots: localBots,
+      botChats,
+      botChatsLoaded: true,
+      row: { kind: 'bind-chat', id: 't-remote', bindChat: startBindChat(todos[1], localBots) }
+    }),
+    NOW
+  )
+  assert.ok(remotePickerHtml.includes('远程 Bot'))
+  assert.ok(remotePickerHtml.includes('副机管家'))
 })
 
 test('card deduplicates botChat strip when botItem points to the same chat, and keeps it otherwise', () => {
