@@ -389,9 +389,11 @@ export interface UiState {
   /** Inline Bot Item picker inside the new-task form or row editor. */
   formBind: { scope: 'add' | 'edit'; bind: BindState } | null
   row: RowAction | null
-  popover: 'filter' | 'sort' | 'view' | 'lists' | null
+  popover: 'filter' | 'sort' | 'lists' | null
   /** The task form's picker that is open: its field, in the new-task form or the editor. */
   picker: { field: 'bot' | 'priority' | 'list'; scope: 'add' | 'edit' } | null
+  /** Whether the bottom Done / 已完成 collapsible section is expanded. */
+  doneExpanded: boolean
   confirmClear: boolean
   /** The list the list menu is asking about before deleting it. */
   confirmList: string | null
@@ -422,6 +424,7 @@ export function initialState(): UiState {
     row: null,
     popover: null,
     picker: null,
+    doneExpanded: false,
     confirmClear: false,
     confirmList: null,
     listsMore: false,
@@ -741,12 +744,16 @@ export function inView(state: Shown): Todo[] {
   })
 }
 
-export function visibleTodos(state: Shown & Pick<UiState, 'search'>, today: string): Todo[] {
+function filterMatching(
+  state: Shown & Pick<UiState, 'search'>,
+  todos: readonly Todo[],
+  today: string
+): Todo[] {
   const { prefs } = state
   const tags = prefs.tags.map((tag) => tag.toLowerCase())
   const known = tagsOf(listTodos(state)).map((tag) => tag.toLowerCase())
   const wanted = tags.filter((tag) => known.includes(tag))
-  const kept = inView(state).filter(
+  return todos.filter(
     (todo) =>
       !prefs.hiddenBots.includes(todo.bot?.name ?? NO_BOT) &&
       !prefs.hiddenPriorities.includes(priorityOf(todo)) &&
@@ -754,11 +761,29 @@ export function visibleTodos(state: Shown & Pick<UiState, 'search'>, today: stri
       matchesDue(todo, prefs.due, today) &&
       matchesSearch(todo, state.search)
   )
+}
+
+export function visibleOpenTodos(state: Shown & Pick<UiState, 'search'>, today: string): Todo[] {
+  const open = listTodos(state).filter((todo) => todo.archivedAt === undefined && !todo.done)
+  const kept = filterMatching(state, open, today)
+  return [
+    ...sorted(kept.filter(needsYou), state.prefs.sort),
+    ...sorted(kept.filter((todo) => !needsYou(todo)), state.prefs.sort)
+  ]
+}
+
+export function visibleDoneTodos(state: Shown & Pick<UiState, 'search'>, today: string): Todo[] {
+  const done = listTodos(state).filter((todo) => todo.archivedAt === undefined && todo.done)
+  return sorted(filterMatching(state, done, today), state.prefs.sort)
+}
+
+export function visibleTodos(state: Shown & Pick<UiState, 'search'>, today: string): Todo[] {
+  const kept = filterMatching(state, inView(state), today)
   // To-dos whose bound Bot Item is `needs_you` lead the list.
   return [
-    ...sorted(kept.filter(needsYou), prefs.sort),
-    ...sorted(kept.filter((todo) => !todo.done && !needsYou(todo)), prefs.sort),
-    ...sorted(kept.filter((todo) => todo.done), prefs.sort)
+    ...sorted(kept.filter(needsYou), state.prefs.sort),
+    ...sorted(kept.filter((todo) => !todo.done && !needsYou(todo)), state.prefs.sort),
+    ...sorted(kept.filter((todo) => todo.done), state.prefs.sort)
   ]
 }
 

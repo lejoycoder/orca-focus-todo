@@ -115,201 +115,107 @@ button:disabled {
   display: flex;
 }
 
-/* --- header --- */
+/* --- header (2-layer slim layout: brand + tools, category pill bar) --- */
 
 .header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  padding: 10px 8px 8px var(--pad);
-}
-
-/* The list's progress, across the header: done, working, waiting on the person, open. The
-   colors reflect the cards' Bot Item states; the legend says each part in words. */
-.list-progress {
-  flex: 1 1 100%;
-  min-width: 0;
   display: grid;
-  gap: 5px;
-  margin-top: 8px;
-  padding-right: calc(var(--pad) - 8px);
+  gap: 8px;
+  padding: 10px 10px 8px var(--pad);
+  border-bottom: 1px solid var(--line);
 }
 
-.progress-track {
+.header-top {
   display: flex;
-  gap: 2px;
-  height: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
-.progress-part {
-  min-width: 4px;
-  border-radius: 2px;
-}
-
-.part-done {
-  background: #30a46c;
-}
-
-.part-working {
-  background: var(--medium);
-}
-
-.part-needsYou {
-  background: var(--high);
-}
-
-.part-open {
-  background: var(--subtle-strong);
-  box-shadow: inset 0 0 0 1px var(--edge);
-}
-
-.progress-legend {
+.header-brand {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 2px 10px;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--dim);
+  gap: 7px;
+  min-width: 0;
 }
 
-.legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.legend-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-/* The list's name. Pressing it opens the list menu; the pencil beside it renames the list. */
-.title-row {
-  align-items: center;
-  gap: 2px;
-  width: fit-content;
-  max-width: 100%;
-  margin: -2px -6px;
-}
-
-.title,
-.title-input {
-  max-width: 100%;
-  padding: 2px 6px;
-  border: 1px solid transparent;
-  border-radius: 6px;
+.brand-title {
+  font-size: 13.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: 1.45;
-  text-align: left;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
-.title {
+.needs-you-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--high) 44%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--high) 18%, transparent);
+  color: var(--high);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.needs-you-pill:hover,
+.needs-you-pill:focus-visible {
+  border-color: var(--high);
+  background: color-mix(in srgb, var(--high) 26%, transparent);
+}
+
+.header-tools {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-width: 0;
+  gap: 2px;
 }
 
-.title:hover,
-.title[aria-expanded='true'] {
-  background: var(--subtle-strong);
+.add-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  margin-left: 4px;
+  padding: 0 9px 0 7px;
+  border-radius: 7px;
+  background: var(--orca-primary);
+  color: var(--orca-primary-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    filter 0.12s,
+    background 0.12s;
 }
 
-.title-caret {
-  width: 12px;
-  height: 12px;
-  color: var(--dim);
+.add-primary-btn .icon {
+  width: 13px;
+  height: 13px;
 }
 
-/* The pencil: always there on a list still called by the default name, and on a named one
-   only when the title is pointed at or the pencil is focused. */
-.title-edit {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  flex: none;
-  border-radius: 5px;
-  color: var(--dim);
-  opacity: 0;
-  transition: opacity 0.12s;
+.add-primary-btn:hover {
+  filter: brightness(1.08);
 }
 
-.title-edit .icon {
-  width: 12px;
-  height: 12px;
-}
-
-.title-edit.unnamed {
-  opacity: 0.75;
-}
-
-.title-row:hover .title-edit,
-.title-edit:focus-visible {
-  opacity: 1;
-}
-
-.title-edit:hover {
+.add-primary-btn.active {
   background: var(--subtle-strong);
   color: var(--orca-foreground);
-}
-
-/* As wide as the name being typed, growing with it, never past the space the header has. */
-.title-input {
-  display: block;
-  margin: -2px -6px;
-  field-sizing: content;
-  min-width: 7ch;
-  max-width: calc(100% + 12px);
-  outline: 0;
-  border-color: var(--orca-ring);
-  background: var(--orca-background);
 }
 
 .popover.lists-popover {
   left: 0;
   right: auto;
-  min-width: 250px;
-}
-
-/* A list in the menu, with its rename and delete beside it when pointed at or focused. */
-.list-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.list-row > .menu-item {
-  flex: 1;
-  min-width: 0;
-}
-
-.list-row-actions {
-  position: absolute;
-  right: 4px;
-  display: none;
-  gap: 0;
-  padding-left: 6px;
-  border-radius: 6px;
-  background: var(--orca-popover);
-}
-
-.list-row:hover .list-row-actions,
-.list-row:focus-within .list-row-actions {
-  display: flex;
-}
-
-.list-row-actions .icon-button {
-  width: 24px;
-  height: 24px;
-}
-
-.list-row-actions [data-act='list-delete']:hover {
-  color: var(--urgent);
+  min-width: 210px;
 }
 
 /* Export and import, opened under their row. */
@@ -327,15 +233,6 @@ button:disabled {
   gap: 4px;
   padding: 6px 8px;
   font-size: 12px;
-}
-
-.overdue {
-  color: var(--urgent);
-}
-
-.subtitle {
-  font-size: 12px;
-  color: var(--dim);
 }
 
 .icon-button {
@@ -552,7 +449,7 @@ button:disabled {
 .toolbar {
   display: grid;
   gap: 8px;
-  padding: 2px var(--pad) 10px;
+  padding: 8px var(--pad) 2px;
 }
 
 .toolbar[hidden] {
@@ -599,58 +496,33 @@ button:disabled {
   -webkit-appearance: none;
 }
 
-/* --- summary line --- */
+/* --- archived banner & inline confirm --- */
 
-.summary {
+.archived-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 4px 10px 4px var(--pad);
-  border-top: 1px solid var(--line);
-}
-
-/* Which to-dos are listed, and how many: a dropdown where a row of tabs used to be. */
-.view-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  margin-left: -8px;
-  padding: 0 6px 0 8px;
-  border-radius: 7px;
-  font-weight: 600;
-}
-
-.view-button:hover,
-.view-button[aria-expanded='true'] {
-  background: var(--subtle-strong);
-}
-
-.view-button .icon {
-  width: 12px;
-  height: 12px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px var(--pad) 0;
+  font-size: 12px;
   color: var(--dim);
 }
 
-.view-button .count {
+.archived-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--orca-foreground);
+}
+
+.archived-title .count {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--subtle-strong);
   font-size: 11px;
   font-weight: 500;
   line-height: 17px;
-}
-
-.view-popover {
-  left: -8px;
-  right: auto;
-  min-width: 160px;
-}
-
-.sort-button .icon {
-  width: 12px;
-  height: 12px;
 }
 
 .confirm {
@@ -664,7 +536,7 @@ button:disabled {
 /* --- forms --- */
 
 .composer {
-  margin: 0 var(--pad) 10px;
+  margin: 10px var(--pad) 2px;
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -1125,7 +997,7 @@ html.light .cc-violet { --pc: #6a4ce2; }
   color: var(--orca-foreground);
 }
 
-/* Interactive metadata items (category chip, address) act on a click, and look like the rest of the line until pointed at. */
+/* Interactive metadata items (category chip) act on a click, and look like the rest of the line until pointed at. */
 button.meta-item {
   color: inherit;
   border-radius: 4px;
@@ -1135,7 +1007,6 @@ button.meta-item:hover {
   color: var(--orca-foreground);
 }
 
-/* The address: a small outlined pill, so it reads as something to press; it copies itself. */
 /* The list a to-do is in, while every list is shown: a pill, first in the line, that opens it. */
 .meta-item.list-chip {
   padding: 0 7px 0 5px;
@@ -1148,26 +1019,6 @@ button.meta-item:hover {
 .meta-item.list-chip:hover,
 .meta-item.list-chip:focus-visible {
   background: var(--subtle-strong);
-}
-
-.meta-item.ref {
-  padding: 0 5px;
-  border: 1px solid var(--edge);
-  border-radius: 5px;
-  font:
-    10.5px/16px ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-}
-
-.meta-item.ref:hover,
-.meta-item.ref:focus-visible {
-  border-color: var(--edge-strong);
-  background: var(--subtle-strong);
-  color: var(--orca-foreground);
 }
 
 /* The panel's own tooltip (src/ui/main.ts places it). */
@@ -1957,16 +1808,19 @@ button.meta-item:hover {
   gap: 4px;
 }
 
-/* --- top category pill bar & collapsible groups in 全部 view -------------------------------- */
+/* --- top category pill bar, collapsible groups in 全部 view & bottom Done section ----------- */
+
+.category-bar-wrap {
+  display: block;
+  min-width: 0;
+}
 
 .category-bar {
-  flex: 1 1 100%;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 8px;
-  padding: 2px calc(var(--pad) - 8px) 2px 0;
+  padding: 1px 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1980,7 +1834,7 @@ button.meta-item:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 140px;
+  max-width: 152px;
   height: 24px;
   padding: 0 9px;
   border: 1px solid var(--edge);
@@ -2006,6 +1860,64 @@ button.meta-item:hover {
   background: var(--orca-foreground);
   border-color: var(--orca-foreground);
   color: var(--orca-background);
+}
+
+.cat-pill.active.has-manage {
+  gap: 0;
+  padding: 0 3px 0 9px;
+}
+
+.cat-pill-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 100%;
+  color: inherit;
+  font-weight: inherit;
+}
+
+.cat-pill-manage {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  border-radius: 999px;
+  color: inherit;
+  opacity: 0.8;
+  transition:
+    background 0.12s,
+    opacity 0.12s;
+}
+
+.cat-pill-manage:hover,
+.cat-pill-manage[aria-expanded='true'],
+.cat-pill-manage:focus-visible {
+  opacity: 1;
+  background: color-mix(in srgb, var(--orca-background) 20%, transparent);
+}
+
+.cat-pill-manage .cat-caret {
+  width: 11px;
+  height: 11px;
+}
+
+.cat-rename-input {
+  flex: none;
+  height: 24px;
+  min-width: 7ch;
+  max-width: 160px;
+  padding: 0 9px;
+  border: 1px solid var(--orca-ring);
+  border-radius: 999px;
+  outline: 0;
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  field-sizing: content;
 }
 
 .cat-pill .pill-count {
@@ -2052,13 +1964,44 @@ body.is-dragging .cat-pill[data-drop-list] {
   color: var(--high);
 }
 
-.cat-group-head {
+.cat-group-head,
+.done-group-head {
   list-style: none;
   margin-top: 6px;
 }
 
-.cat-group-head:first-child {
+.cat-group-head:first-child,
+.done-group-head:first-child {
   margin-top: 0;
+}
+
+.done-group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.done-group-head:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.done-group-toggle {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.done-group-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rows-done-only {
+  padding-top: 0;
 }
 
 .cat-group-toggle {
@@ -2085,12 +2028,17 @@ body.is-dragging .cat-pill[data-drop-list] {
   transition: transform 0.14s ease;
 }
 
-.cat-group-head.collapsed .group-caret {
+.cat-group-head.collapsed .group-caret,
+.done-group-head.collapsed .group-caret {
   transform: rotate(-90deg);
 }
 
 .cat-group-title {
   color: var(--orca-foreground);
+}
+
+.done-group-head .cat-group-title {
+  color: var(--dim);
 }
 
 .cat-group-toggle .count {

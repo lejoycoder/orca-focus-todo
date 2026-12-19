@@ -39,6 +39,8 @@ import {
   toggled,
   unbindTodoItem,
   updateTodo,
+  visibleDoneTodos,
+  visibleOpenTodos,
   visibleTodos,
   type UiState
 } from './state.ts'
@@ -415,4 +417,17 @@ test('top-level categories: collapsedLists persistence, safe deletion fallback, 
   assert.equal(moved[0].list, 'life')
   assert.equal(moveTodoToCategory(todos, parsed.lists, 't1', 'work'), todos)
   assert.equal(moveTodoToCategory(todos, parsed.lists, 't1', 'missing'), todos)
+})
+
+test('visibleOpenTodos and visibleDoneTodos split live tasks cleanly while keeping ref search compatible', () => {
+  const todos: Todo[] = [
+    { id: 'o1', ref: 'TODO-12', text: 'Open task', done: false, createdAt: 1 },
+    { id: 'd1', ref: 'ZLM-1', text: 'Done task', done: true, doneAt: 5, createdAt: 2 },
+    { id: 'a1', ref: 'TODO-99', text: 'Archived task', done: true, archivedAt: 6, createdAt: 3 }
+  ]
+  assert.deepEqual(ids(visibleOpenTodos(stateOf({ todos }), TODAY)), ['o1'])
+  assert.deepEqual(ids(visibleDoneTodos(stateOf({ todos }), TODAY)), ['d1'])
+  // Hidden on cards, but still searchable by ref.
+  assert.deepEqual(ids(visibleOpenTodos(stateOf({ todos, search: 'TODO-12' }), TODAY)), ['o1'])
+  assert.deepEqual(ids(visibleDoneTodos(stateOf({ todos, search: 'zlm-1' }), TODAY)), ['d1'])
 })

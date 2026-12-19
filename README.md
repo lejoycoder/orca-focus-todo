@@ -7,12 +7,13 @@ A clean, global personal to-do sidebar plugin for [Orca](https://github.com/orca
 
 ## Features
 
-- **Top-Level Categories & Collapsible Overview**:
-  - Persistent horizontal category pill tabs (`全部` + each category with open-task count badge) right in the panel header for one-click switching.
+- **Slim 2-Layer Header, Top-Level Categories & Collapsible Overview**:
+  - Compact 2-layer header: top bar with the `Focus Todo` brand, an amber `N 等你拍板` jump pill shown only when the current view has `Needs you` tasks, and a unified toolbar (`Sort`, `Search`, `Filter`, `Refresh`, and primary `+ 新建` button); second row is the single horizontal category pill bar (`全部` + each category with open-task count badge and `+` quick add).
+  - Open tasks start immediately below the category pill bar (no progress bar or redundant `Open N` header), with a collapsible `已完成` section at the bottom for completed tasks (`Archive done` / `Clear done`), and card metadata stays clean without `TODO-N` short-ref clutter (while `store.json` `refs`, ref search, and CLI `<id|ref>` stay 100% compatible).
+  - Click any unselected category pill to switch in one click; click `▾` on the currently active non-`全部` category pill to open its compact management menu (rename, delete with safe fallback to the default category, export/import, archived view, and auto-tick toggle). The default category can never be deleted.
   - Drag any task card directly onto a category pill to re-categorize it (with drop highlight and undo toast), or pick/change categories in the New / Edit form.
-  - Deleting a non-default category safely moves its tasks back to the default category (the default category can never be deleted).
   - Switching to `全部` groups tasks by category with persisted collapse/expand toggles, while keeping `Needs you` pinned above every category group.
-  - Supports Markdown cards with interactive sub-checklists, priorities (`Urgent`, `High`, `Medium`, `Low`), due dates & desktop reminders, `#tags`, Bot binding badges, card tints, search (including Bot names), Bot/priority/tag/due filtering, sorting, and drag-and-drop / keyboard reordering.
+  - Supports Markdown cards with interactive sub-checklists, priorities (`Urgent`, `High`, `Medium`, `Low`), due dates & desktop reminders, `#tags`, Bot binding badges, card tints, search (including Bot names and refs), Bot/priority/tag/due filtering, top-bar sorting, and drag-and-drop / keyboard reordering.
 - **Direct Bot Binding & One-Click New Chat Dispatch (Scheme B)**:
   - Bind any to-do directly to an Orca Bot (local or paired remote, e.g. `副机管家 (office-laptop)`) right in the New / Edit form or via CLI `--bot <name>`, and filter/search tasks by Bot (including `未绑定 Bot`).
   - Click `发给 <Bot> ✈` / `发给 Bot ✈` on any card to open a compact inline dispatch bubble: bound tasks lock to the bound Bot with a one-click `临时换人` switch; unbound tasks preselect the last used Bot and write `todo.bot` back on success; press `Enter` in the optional one-line note box to send immediately.
