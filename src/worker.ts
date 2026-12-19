@@ -15,7 +15,7 @@ import {
   storeSignature,
   type FocusTodoStore
 } from './core/store.ts'
-import { dayOf, listOf, parseBot, parseTodos, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
+import { dayOf, parseBot, parseTodos, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
 import { PREFS_KEY, TODOS_KEY, type BotChatLink, type Todo } from './core/types.ts'
 import type { BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
 import {
@@ -772,17 +772,11 @@ function start(
         const note = typeof input?.note === 'string' ? input.note.trim() : ''
         const openAfterSend = input?.openAfterSend !== false
 
-        const [todos, storedPrefs] = await Promise.all([loadTodos(), orca.storage.get(PREFS_KEY)])
+        const todos = await loadTodos()
         const todo = todos.find((t) => t.id === todoId)
         if (!todo) {
           throw new Error('找不到对应的待办任务。')
         }
-        const rawPrefs =
-          storedPrefs && typeof storedPrefs === 'object' && !Array.isArray(storedPrefs)
-            ? (storedPrefs as Record<string, unknown>)
-            : {}
-        const lists = parseLists(rawPrefs)
-        const categoryTitle = lists.find((l) => l.id === listOf(todo))?.title
 
         const cachedBot = botsCache?.bots.find(
           (b) =>
@@ -792,7 +786,7 @@ function start(
         const resolvedBotId = cleanBot.id ?? cachedBot?.id
         const server = cleanBot.server
         const subject = titleOf(todo) || 'Focus Todo'
-        const body = buildBotSendBody({ todo, categoryTitle, note })
+        const body = buildBotSendBody({ todo, note })
 
         // Record existing chats for local bots before sending so we can diff out the new chat ID.
         let beforeIds: Set<string> | undefined

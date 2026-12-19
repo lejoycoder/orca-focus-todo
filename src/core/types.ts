@@ -68,6 +68,8 @@ export interface BotChatLink {
   server?: string
   /** Orca orchestration message ID returned by `orca orchestration send`. */
   messageId?: string
+  /** Set when the user manually unbinds a Bot Item from this chat, preventing polling from re-binding it. */
+  autoBindSuppressed?: boolean
 }
 
 export interface Todo {

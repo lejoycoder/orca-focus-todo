@@ -749,9 +749,25 @@ function botItemStrip(todo: Todo): string {
   </div>`
 }
 
+function isBotChatCoveredByItem(todo: Todo): boolean {
+  const item = todo.botItem
+  const chat = todo.botChat
+  if (!item || !chat || chat.server) {
+    return false
+  }
+  if (item.chatId && chat.chatId) {
+    return item.chatId === chat.chatId
+  }
+  const sameBot =
+    item.botId && chat.botId
+      ? item.botId === chat.botId
+      : item.botName.toLowerCase() === chat.botName.toLowerCase()
+  return sameBot && (Boolean(item.chatId) || !chat.chatId)
+}
+
 function botChatStrip(todo: Todo): string {
   const chat = todo.botChat
-  if (!chat) {
+  if (!chat || isBotChatCoveredByItem(todo)) {
     return ''
   }
   const label = chat.server ? `${chat.botName} (${chat.server}) · 新聊天` : `${chat.botName} · 新聊天`

@@ -1061,10 +1061,12 @@ test('bots.list returns both local and remote bots, and botChat.send creates new
       assert.equal(sendCall[sendCall.indexOf('--chat') + 1], 'new')
       assert.equal(sendCall[sendCall.indexOf('--type') + 1], 'handoff')
       assert.ok(sendCall.includes('--full'))
-      // Temp file was created with UTF-8 body and removed in finally.
-      assert.ok(capturedBody.includes('排查激光振镜漂移'))
-      assert.ok(capturedBody.includes('先看下温度日志'))
-      assert.ok(capturedBody.includes('focus-todo done TODO-1'))
+      // Temp file was created with clean UTF-8 body (no ref/done-command/metadata noise) and removed in finally.
+      assert.equal(sendCall[sendCall.indexOf('--subject') + 1], '排查激光振镜漂移')
+      assert.equal(capturedBody, '排查激光振镜漂移\n\n补充说明：先看下温度日志')
+      assert.ok(!capturedBody.includes('Todo:'))
+      assert.ok(!capturedBody.includes('focus-todo done'))
+      assert.ok(!capturedBody.includes('分类：'))
       assert.equal(existsSync(capturedBodyPath), false)
 
       // Opened Bot Home workspace then two-phase bot chats open.
@@ -1314,6 +1316,112 @@ test('botChat.send leaves chatId unset instead of misbinding an old chat when pr
       const disk = await readStoreFile(storeDir)
       assert.equal(disk?.todos[0].botChat?.chatId, undefined)
       assert.equal(disk?.todos[0].botChat?.messageId, 'msg-no-chat-id')
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+test('botChat.send -> poll auto-binds local chat Bot Item, respects manual unbind suppression, and re-enables auto-bind after resend', async () => {
+  await withStoreDir(async (storeDir) => {
+    let sendCount = 0
+    const items: Record<string, unknown>[] = []
+
+    const autoBindCli: OrcaCli = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { bots: [{ id: 'b-star', name: '小星', agent: 'antigravity', paused: false }] }
+      }
+      if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
+        return { botId: 'b-star', botName: '小星', items }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        return { bot: '小星', chats: [{ id: 'c-home', title: 'Home', lastActivityAt: 10, home: true }] }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        sendCount++
+        return {
+          messageId: `msg-${sendCount}`,
+          chat: { id: `c-auto-${sendCount}`, title: `focus-todo: 排查激光温漂` }
+        }
+      }
+      return {}
+    }
+
+    const host = mockHost({
+      storage: {
+        todos: [{ id: 't1', text: '排查激光温漂', done: false, createdAt: 10 }] as never
+      }
+    })
+    const handle = createWorker(autoBindCli, quiet(storeDir))
+    const worker = await mountWorker(handle, { host })
+    try {
+      // 1. Send to local bot -> writes botChat with chatId c-auto-1.
+      const sent1 = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: '小星', id: 'b-star' },
+        openAfterSend: false
+      })
+      assert.ok(sent1.ok)
+      assert.equal(sent1.botChat.chatId, 'c-auto-1')
+
+      // 2. Bot creates an item in c-auto-1 -> next poll auto-binds it without extra polling.
+      items.push({
+        uid: 'u-101',
+        number: 101,
+        owner: { botId: 'b-star', name: '小星' },
+        title: '排查激光温漂',
+        status: 'needs_you',
+        question: '确认目标功率？',
+        chat: { id: 'c-auto-1', title: 'focus-todo: 排查激光温漂' },
+        updatedAt: 500
+      })
+      await handle.look()
+      let disk = await readStoreFile(storeDir)
+      assert.equal(disk?.todos[0].botItem?.itemNumber, 101)
+      assert.equal(disk?.todos[0].botItem?.chatId, 'c-auto-1')
+      assert.equal(host.callsOf('notifications.show').length, 1)
+
+      // 3. Simulate panel manual unbind: clears botItem and sets botChat.autoBindSuppressed = true.
+      const beforeUnbind = disk!.todos
+      const afterUnbind: Todo[] = [
+        {
+          ...beforeUnbind[0],
+          botItem: undefined,
+          botChat: { ...beforeUnbind[0].botChat!, autoBindSuppressed: true }
+        }
+      ]
+      delete afterUnbind[0].botItem
+      assert.deepEqual(await worker.request('todos.change', diffTodos(beforeUnbind, afterUnbind)), { ok: true })
+
+      // Next poll must NOT re-bind u-101.
+      await handle.look()
+      disk = await readStoreFile(storeDir)
+      assert.equal(disk?.todos[0].botItem, undefined)
+      assert.equal(disk?.todos[0].botChat?.autoBindSuppressed, true)
+
+      // 4. Re-sending creates new chat c-auto-2 without autoBindSuppressed -> next poll auto-binds new item #102.
+      const sent2 = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: '小星', id: 'b-star' },
+        openAfterSend: false
+      })
+      assert.ok(sent2.ok)
+      assert.equal(sent2.botChat.chatId, 'c-auto-2')
+      assert.equal(sent2.botChat.autoBindSuppressed, undefined)
+
+      items.push({
+        uid: 'u-102',
+        number: 102,
+        owner: { botId: 'b-star', name: '小星' },
+        title: '二轮排查激光温漂',
+        status: 'in_progress',
+        chat: { id: 'c-auto-2', title: 'focus-todo: 排查激光温漂' },
+        updatedAt: 600
+      })
+      await handle.look()
+      disk = await readStoreFile(storeDir)
+      assert.equal(disk?.todos[0].botItem?.itemNumber, 102)
+      assert.equal(disk?.todos[0].botItem?.chatId, 'c-auto-2')
     } finally {
       await worker.deactivate()
     }

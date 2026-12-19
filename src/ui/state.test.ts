@@ -219,6 +219,78 @@ test('binds and unbinds Bot Items on a to-do and filters picker items by bot, qu
   assert.deepEqual(filterBotItems(sampleItems, { bot: 'CEO', query: '', showClosed: true }).visible.map((i) => i.number), [280, 276, 10])
 })
 
+test('unbindTodoItem and Edit-form unbind set botChat.autoBindSuppressed only for matching local chat/bot', () => {
+  const todos: Todo[] = [
+    {
+      id: 'same-chat',
+      text: 'Same chat',
+      done: false,
+      createdAt: 1,
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-1', sentAt: 10 },
+      botItem: { botName: '小星', botId: 'b-star', itemNumber: 42, chatId: 'c-1', status: 'in_progress' }
+    },
+    {
+      id: 'same-bot-no-chatid',
+      text: 'Same bot without item chatId',
+      done: false,
+      createdAt: 2,
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-2', sentAt: 10 },
+      botItem: { botName: '小星', itemNumber: 43, status: 'in_progress' }
+    },
+    {
+      id: 'diff-chat',
+      text: 'Different chat same bot',
+      done: false,
+      createdAt: 3,
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-3', sentAt: 10 },
+      botItem: { botName: '小星', botId: 'b-star', itemNumber: 44, chatId: 'c-other', status: 'in_progress' }
+    },
+    {
+      id: 'diff-bot',
+      text: 'Different bot',
+      done: false,
+      createdAt: 4,
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-4', sentAt: 10 },
+      botItem: { botName: 'CEO', botId: 'b-ceo', itemNumber: 290, chatId: 'c-ceo', status: 'in_progress' }
+    },
+    {
+      id: 'remote-chat',
+      text: 'Remote chat',
+      done: false,
+      createdAt: 5,
+      botChat: { botName: '副机管家', server: 'office-laptop', sentAt: 10 },
+      botItem: { botName: '副机管家', itemNumber: 9, status: 'in_progress' }
+    }
+  ]
+
+  const u1 = unbindTodoItem(todos, 'same-chat')
+  assert.equal(u1[0].botItem, undefined)
+  assert.equal(u1[0].botChat?.autoBindSuppressed, true)
+
+  const u2 = unbindTodoItem(todos, 'same-bot-no-chatid')
+  assert.equal(u2[1].botItem, undefined)
+  assert.equal(u2[1].botChat?.autoBindSuppressed, true)
+
+  const u3 = unbindTodoItem(todos, 'diff-chat')
+  assert.equal(u3[2].botItem, undefined)
+  assert.equal(u3[2].botChat?.autoBindSuppressed, undefined)
+
+  const u4 = unbindTodoItem(todos, 'diff-bot')
+  assert.equal(u4[3].botItem, undefined)
+  assert.equal(u4[3].botChat?.autoBindSuppressed, undefined)
+
+  const u5 = unbindTodoItem(todos, 'remote-chat')
+  assert.equal(u5[4].botItem, undefined)
+  assert.equal(u5[4].botChat?.autoBindSuppressed, undefined)
+
+  // Clearing botItem via Edit form also suppresses auto-bind for the matching chat.
+  const editForm = { ...formOf(todos[0]) }
+  delete editForm.botItem
+  const edited = updateTodo(todos, 'same-chat', editForm)
+  assert.equal(edited[0].botItem, undefined)
+  assert.equal(edited[0].botChat?.autoBindSuppressed, true)
+})
+
 test('adds, edits, patches and removes tasks', () => {
   assert.deepEqual(addTodo([], { ...EMPTY_FORM, text: ' ' }, 'n', 9), [])
   assert.deepEqual(addTodo([], { ...EMPTY_FORM, text: 'New', priority: 'low' }, 'n', 9), [
