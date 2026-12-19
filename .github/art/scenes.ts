@@ -158,8 +158,8 @@ export const SCENES: Scene[] = [
   },
   {
     id: 'send',
-    caption: 'One-click send to bound Bot (Scheme B)',
-    alt: 'The inline Scheme B send bubble open on a card bound to 小星: locked target Bot with 临时换人, note input, and open-after-send toggle.',
+    caption: 'Continue a bound Bot chat or start a new one',
+    alt: 'The inline send bubble open on a card bound to 小星: locked target Bot with 临时换人, 续发当前对话 / 另开新聊天 segmented toggle, note input, and open-after-send checkbox.',
     height: 700,
     state: base({
       todos: ['billing', 'remote-qa', 'notes'].map((id) => work.find((todo) => todo.id === id) as Todo),

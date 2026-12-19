@@ -52,17 +52,17 @@ export interface BotBinding {
   server?: string
 }
 
-/** A Bot chat created by one-click send (Scheme B), kept as a clickable backlink on the to-do. */
+/** A Bot chat link created by manual binding or Scheme B send, kept as a clickable backlink on the to-do. */
 export interface BotChatLink {
-  /** Bot name that received the message. */
+  /** Bot name owning this chat. */
   botName: string
   /** Stable Orca bot ID, when known. */
   botId?: string
-  /** Newly created Orca chat ID for direct jump, when resolved. */
+  /** Orca chat ID for direct jump and continuing the chat, when resolved. */
   chatId?: string
   /** Chat title, when known. */
   title?: string
-  /** Timestamp (ms) when the task was sent to the Bot. */
+  /** Timestamp (ms) when the chat was bound or last sent to. */
   sentAt: number
   /** Paired remote server identifier when sent to a remote Bot. */
   server?: string
@@ -84,7 +84,7 @@ export interface Todo {
   project?: string
   /** Target Bot bound to this to-do (local or remote). */
   bot?: BotBinding
-  /** Clickable new-chat backlink written back after Scheme B one-click send. */
+  /** Clickable Bot chat link created by manual binding or Scheme B send. */
   botChat?: BotChatLink
   /** Absent means `none`. */
   priority?: Priority

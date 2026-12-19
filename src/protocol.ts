@@ -5,7 +5,7 @@
 import type { ListChange } from './core/listChange.ts'
 import type { BotBinding, BotChatLink } from './core/types.ts'
 import type { Prefs } from './ui/state.ts'
-import type { AvailableBot, BotItemInfo, LocalBot } from './worker/botItems.ts'
+import type { AvailableBot, BotChatInfo, BotItemInfo, LocalBot } from './worker/botItems.ts'
 
 export interface OrcaWorkspace {
   id: string
@@ -32,6 +32,12 @@ export interface BotItemsCatalog {
   fetchedAt: number
 }
 
+export interface BotChatsCatalog {
+  bots: LocalBot[]
+  chats: BotChatInfo[]
+  fetchedAt: number
+}
+
 export interface OpenBotItemInput {
   botName: string
   itemNumber: number
@@ -45,6 +51,9 @@ export interface SendToBotInput {
   bot: BotBinding
   note?: string
   openAfterSend?: boolean
+  /** `'existing'` continues `targetChatId`; `'new'` (default) opens a brand-new chat. */
+  mode?: 'existing' | 'new'
+  targetChatId?: string
 }
 
 export interface OpenBotChatInput {
@@ -68,14 +77,16 @@ declare module 'orca' {
     'bots.list': { input: { refresh?: boolean }; output: Outcome<{ bots: AvailableBot[] }> }
     /** Local bots and their items for binding; uses cache unless `refresh` is true or cache is empty. */
     'botItems.list': { input: { refresh?: boolean }; output: Outcome<BotItemsCatalog> }
+    /** Active (non-closed) chats of local bots for manual Bot Chat binding. */
+    'botChats.list': { input: { botName?: string; refresh?: boolean }; output: Outcome<BotChatsCatalog> }
     /** Forces an immediate refresh of local bots, items, and bound to-do statuses. */
     'botItems.refresh': { output: Outcome<BotItemsCatalog> }
     /** Opens a bound Bot Item's chat tab (or falls back to the Bot's Home workspace). */
     'botItems.open': { input: OpenBotItemInput; output: Outcome<{ target: 'chat' | 'workspace' }> }
-    /** Sends a to-do to a Bot in a brand-new chat (Scheme B), writes back `botChat` (and `bot` if unbound), and optionally opens it. */
+    /** Sends a to-do to a Bot (continuing a bound local chat or starting a new chat), updates `botChat` (and `bot` if unbound), and optionally opens it. */
     'botChat.send': {
       input: SendToBotInput
-      output: Outcome<{ botChat: BotChatLink; opened: 'chat' | 'workspace' | 'remote' | 'skipped'; message: string }>
+      output: Outcome<{ botChat?: BotChatLink; opened: 'chat' | 'workspace' | 'remote' | 'skipped'; message: string }>
     }
     /** Opens a Scheme B `botChat` backlink (or returns friendly remote info for paired remote bots). */
     'botChat.open': {

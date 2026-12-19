@@ -5,7 +5,9 @@ import {
   applyBotItems,
   buildBotSendBody,
   extractSendMeta,
+  fetchBotChats,
   fetchBotItems,
+  formatContinueChatError,
   matchNewBotChat,
   parseAvailableBots,
   parseBotChats,
@@ -432,4 +434,85 @@ test('matchNewBotChat refuses blind fallback when beforeIds is unavailable, requ
     }
   ]
   assert.equal(matchNewBotChat(withAskedMatch, undefined, '排查激光振镜漂移', { sendStartedAt })?.id, 'c-asked-match')
+})
+
+test('fetchBotChats lists local bots active chats, excludes closed chats and remote bots, isolates failures, and sorts newest first', async () => {
+  const calls: string[][] = []
+  const logs: string[] = []
+  const cli: OrcaCli = async (args) => {
+    calls.push([...args])
+    if (args[0] === 'bot' && args[1] === 'list') {
+      return {
+        bots: [
+          { id: 'b-star', name: '小星', agent: 'antigravity', paused: false },
+          { id: 'b-ceo', name: 'CEO', agent: 'antigravity', paused: false },
+          { id: 'b-broken', name: 'BrokenBot', agent: 'claude', paused: false },
+          { id: 'b-remote', name: '副机管家', agent: 'pi', paused: false, server: { name: 'office-laptop' } }
+        ]
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const bot = args[args.indexOf('--bot') + 1]
+      if (bot === 'BrokenBot') {
+        throw new Error('chats timed out')
+      }
+      if (bot === '小星') {
+        return {
+          bot: '小星',
+          chats: [
+            { id: 'c-star-old', title: '旧讨论', lastActivityAt: 100, home: false, closed: false },
+            { id: 'c-star-closed', title: '已关闭对话', lastActivityAt: 9999, home: false, closed: true },
+            { id: 'c-star-new', title: '激光切割样本匹配', lastActivityAt: 500, home: false }
+          ]
+        }
+      }
+      if (bot === 'CEO') {
+        return {
+          bot: 'CEO',
+          chats: [{ id: 'c-ceo-home', title: 'Home', lastActivityAt: 300, home: true }]
+        }
+      }
+    }
+    return {}
+  }
+
+  const all = await fetchBotChats(cli, {}, (msg) => logs.push(msg))
+  assert.deepEqual(all.bots.map((b) => b.name), ['小星', 'CEO', 'BrokenBot'])
+  // Remote bot was never queried.
+  assert.ok(!calls.some((c) => c.includes('副机管家')))
+  // BrokenBot error was isolated and logged.
+  assert.ok(logs.some((msg) => msg.includes('BrokenBot') && msg.includes('chats timed out')))
+  // Closed chat filtered out; remaining active chats sorted by lastActivityAt desc.
+  assert.deepEqual(
+    all.chats.map((c) => ({ id: c.id, botName: c.botName, botId: c.botId, title: c.title, home: c.home })),
+    [
+      { id: 'c-star-new', botName: '小星', botId: 'b-star', title: '激光切割样本匹配', home: false },
+      { id: 'c-ceo-home', botName: 'CEO', botId: 'b-ceo', title: 'Home', home: true },
+      { id: 'c-star-old', botName: '小星', botId: 'b-star', title: '旧讨论', home: false }
+    ]
+  )
+
+  // Filtering by a specific local bot queries only that bot.
+  calls.length = 0
+  const onlyCeo = await fetchBotChats(cli, { botName: 'CEO' }, () => undefined)
+  assert.deepEqual(onlyCeo.chats.map((c) => c.id), ['c-ceo-home'])
+  assert.ok(!calls.some((c) => c.includes('小星')))
+
+  // Asking for a remote bot returns empty chats without querying CLI chats.
+  calls.length = 0
+  const remoteOnly = await fetchBotChats(cli, { botName: '副机管家' }, () => undefined)
+  assert.deepEqual(remoteOnly.chats, [])
+  assert.ok(!calls.some((c) => c[0] === 'bot' && c[1] === 'chats'))
+})
+
+test('formatContinueChatError gives an actionable new-chat hint when target chat is closed or missing', () => {
+  const closedErr = new Error('Chat c-123 is closed')
+  assert.match(formatContinueChatError(closedErr), /已关闭|不可用/)
+  assert.match(formatContinueChatError(closedErr), /另开新聊天/)
+
+  const notFoundErr = Object.assign(new Error('chat not found'), { code: 'chat_not_found' })
+  assert.match(formatContinueChatError(notFoundErr), /另开新聊天/)
+
+  const genericErr = new Error('network timeout')
+  assert.equal(formatContinueChatError(genericErr), 'network timeout')
 })
