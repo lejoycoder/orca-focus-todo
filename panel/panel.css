@@ -762,7 +762,7 @@ button:disabled {
 .picker-popover {
   left: 0;
   right: auto;
-  width: max(100%, 190px);
+  width: max(100%, 230px);
 }
 
 .picker-popover .dot.lead {
@@ -2193,4 +2193,205 @@ body.is-dragging .cat-pill[data-drop-list] {
   background: var(--subtle-strong);
   font-size: 10.5px;
   line-height: 16px;
+}
+
+/* --- Bot binding badge, Scheme B quick send button, dispatch bubble & botChat backlink ------ */
+
+.picker-hint {
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.send-trigger {
+  display: inline-flex;
+  align-items: center;
+  max-width: 112px;
+  height: 22px;
+  padding: 0 7px;
+  margin-right: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--orca-background);
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.78;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s,
+    opacity 0.12s;
+}
+
+.row:hover .send-trigger,
+.row.active .send-trigger,
+.send-trigger:focus-visible,
+.send-trigger.active {
+  opacity: 1;
+}
+
+.send-trigger:hover,
+.send-trigger.active {
+  border-color: var(--orca-ring);
+  background: var(--subtle-strong);
+  color: var(--orca-foreground);
+}
+
+.meta-item.bot-chip {
+  padding: 0 6px 0 5px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--orca-foreground);
+  font-weight: 500;
+  line-height: 17px;
+}
+
+.meta-item.bot-chip .icon {
+  color: var(--dim);
+}
+
+.meta-item.bot-chip .bot-server {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.bot-chat-strip {
+  margin-top: 6px;
+}
+
+.bot-chat-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 3px 9px 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--medium) 38%, var(--edge));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--medium) 10%, var(--surface));
+  color: var(--orca-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.bot-chat-link:hover,
+.bot-chat-link:focus-visible {
+  border-color: var(--medium);
+  background: color-mix(in srgb, var(--medium) 18%, var(--surface));
+}
+
+.bot-chat-link .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--medium);
+}
+
+.bot-chat-arrow {
+  flex: none;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.send-bubble {
+  gap: 7px;
+  padding: 10px 0 2px;
+}
+
+.send-bubble-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.send-target-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.send-bot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--edge-strong);
+  border-radius: 999px;
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.send-bot-pill .icon,
+.send-bot-opt .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--dim);
+}
+
+.send-bot-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.send-bot-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.send-empty {
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.send-note-input {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.send-bubble-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.send-open-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.send-open-check input {
+  margin: 0;
+  accent-color: var(--orca-primary);
+  cursor: pointer;
+}
+
+.send-submit {
+  flex: none;
 }

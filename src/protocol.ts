@@ -3,8 +3,9 @@
 // panel asks it to. The task list itself lives in plugin storage (see core/types.ts); panel edits
 // go through `todos.change` so worker syncs and panel edits never clobber each other.
 import type { ListChange } from './core/listChange.ts'
+import type { BotBinding, BotChatLink } from './core/types.ts'
 import type { Prefs } from './ui/state.ts'
-import type { BotItemInfo, LocalBot } from './worker/botItems.ts'
+import type { AvailableBot, BotItemInfo, LocalBot } from './worker/botItems.ts'
 
 export interface OrcaWorkspace {
   id: string
@@ -26,6 +27,7 @@ export interface OrcaProject {
 
 export interface BotItemsCatalog {
   bots: LocalBot[]
+  allBots?: AvailableBot[]
   items: BotItemInfo[]
   fetchedAt: number
 }
@@ -38,6 +40,21 @@ export interface OpenBotItemInput {
   chatId?: string
 }
 
+export interface SendToBotInput {
+  todoId: string
+  bot: BotBinding
+  note?: string
+  openAfterSend?: boolean
+}
+
+export interface OpenBotChatInput {
+  botName: string
+  botId?: string
+  chatId?: string
+  server?: string
+  messageId?: string
+}
+
 /** A request either worked or failed with a message fit to show the person. */
 export type Outcome<T = object> = ({ ok: true } & T) | { ok: false; error: string }
 
@@ -47,12 +64,24 @@ declare module 'orca' {
     'projects.list': { output: Outcome<{ projects: OrcaProject[] }> }
     /** Shows a local workspace in Orca, as clicking it in the sidebar does. */
     'workspace.open': { input: WorkspaceRef; output: Outcome }
+    /** All available Orca bots (local and paired remote) for Bot binding and Scheme B send. */
+    'bots.list': { input: { refresh?: boolean }; output: Outcome<{ bots: AvailableBot[] }> }
     /** Local bots and their items for binding; uses cache unless `refresh` is true or cache is empty. */
     'botItems.list': { input: { refresh?: boolean }; output: Outcome<BotItemsCatalog> }
     /** Forces an immediate refresh of local bots, items, and bound to-do statuses. */
     'botItems.refresh': { output: Outcome<BotItemsCatalog> }
     /** Opens a bound Bot Item's chat tab (or falls back to the Bot's Home workspace). */
     'botItems.open': { input: OpenBotItemInput; output: Outcome<{ target: 'chat' | 'workspace' }> }
+    /** Sends a to-do to a Bot in a brand-new chat (Scheme B), writes back `botChat` (and `bot` if unbound), and optionally opens it. */
+    'botChat.send': {
+      input: SendToBotInput
+      output: Outcome<{ botChat: BotChatLink; opened: 'chat' | 'workspace' | 'remote' | 'skipped'; message: string }>
+    }
+    /** Opens a Scheme B `botChat` backlink (or returns friendly remote info for paired remote bots). */
+    'botChat.open': {
+      input: OpenBotChatInput
+      output: Outcome<{ target: 'chat' | 'workspace' | 'remote'; message?: string }>
+    }
     /** Applies what the panel changed in the list to the list as it stands, in turn with the
      *  worker's own changes, so neither wipes out the other (see core/listChange.ts). */
     'todos.change': { input: ListChange; output: Outcome }

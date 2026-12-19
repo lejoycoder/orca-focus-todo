@@ -1,11 +1,12 @@
 import { assert, test } from 'orca/testing'
 import type { Todo } from '../core/types.ts'
-import type { OrcaProject } from '../protocol.ts'
-import type { BotItemInfo } from '../worker/botItems.ts'
+import type { AvailableBot, BotItemInfo } from '../worker/botItems.ts'
 import {
   addList,
   addTodo,
   bindTodoItem,
+  botDisplayLabel,
+  botOptionKey,
   cleanTitle,
   countsOf,
   currentList,
@@ -13,22 +14,19 @@ import {
   EMPTY_FORM,
   fieldsOf,
   filterBotItems,
-  filterProjects,
+  filterBots,
   formOf,
   groupedVisibleTodos,
-  guessListProject,
   initialState,
   isFiltered,
-  listProject,
   moveTodo,
   moveTodoToCategory,
-  NO_PROJECT,
+  NO_BOT,
   nudgeTodo,
   parseDraft,
   parsePrefs,
   patchTodo,
   progressOf,
-  projectChoices,
   removeList,
   removeListFallback,
   removeTodos,
@@ -36,32 +34,33 @@ import {
   setArchived,
   setDone,
   setList,
-  setListProject,
   shownTitle,
+  startSendBubble,
   toggled,
   unbindTodoItem,
   updateTodo,
   visibleTodos,
-  withListProject,
   type UiState
 } from './state.ts'
 
 const seed: Todo[] = [
-  { id: 'a', text: 'Write docs', done: false, createdAt: 1, project: 'orca' },
-  { id: 'b', text: 'Ship it', done: true, createdAt: 2, project: 'orca' },
-  { id: 'c', text: 'Fix the **login** bug', done: false, createdAt: 3, project: 'web', priority: 'urgent' },
+  { id: 'a', text: 'Write docs', done: false, createdAt: 1, project: 'orca', bot: { name: 'CEO', id: 'b-ceo' } },
+  { id: 'b', text: 'Ship it', done: true, createdAt: 2, bot: { name: 'CEO', id: 'b-ceo' } },
+  {
+    id: 'c',
+    text: 'Fix the **login** bug',
+    done: false,
+    createdAt: 3,
+    bot: { name: '小星', id: 'b-star' },
+    priority: 'urgent'
+  },
   { id: 'd', text: 'Buy milk', done: false, createdAt: 4 }
 ]
 
-const projects: OrcaProject[] = [
-  { name: 'api', workspaces: [{ id: 'api-main', kind: 'worktree', name: 'api', branch: 'main' }] },
-  {
-    name: 'web',
-    workspaces: [
-      { id: 'web-main', kind: 'worktree', name: 'web', branch: 'main' },
-      { id: 'web-fix', kind: 'worktree', name: 'fix-login', branch: 'fix-login' }
-    ]
-  }
+const availableBots: AvailableBot[] = [
+  { id: 'b-ceo', name: 'CEO', agent: 'antigravity', paused: false },
+  { id: 'b-star', name: '小星', agent: 'antigravity', paused: false },
+  { id: 'b-remote', name: '副机管家', agent: 'pi', paused: false, server: 'office-laptop' }
 ]
 
 const sampleItems: BotItemInfo[] = [
@@ -77,15 +76,34 @@ function stateOf(patch: Partial<UiState> = {}): UiState {
 const ids = (todos: readonly Todo[]) => todos.map((todo) => todo.id)
 const TODAY = '2026-03-04'
 
-test('parsePrefs and parseDraft fall back on anything malformed', () => {
+test('parsePrefs and parseDraft fall back on anything malformed and persist Bot filter + send prefs', () => {
   assert.deepEqual(parsePrefs(null), DEFAULT_PREFS)
   assert.deepEqual(
-    parsePrefs({ view: 'nope', sort: 'newest', hiddenProjects: ['web', 3], hiddenPriorities: ['low', 'bogus'], tags: ['bug', 1], due: 'week' }),
-    { ...DEFAULT_PREFS, sort: 'newest', hiddenProjects: ['web'], hiddenPriorities: ['low'], tags: ['bug'], due: 'week' }
+    parsePrefs({
+      view: 'nope',
+      sort: 'newest',
+      hiddenBots: ['小星', 3],
+      hiddenPriorities: ['low', 'bogus'],
+      tags: ['bug', 1],
+      due: 'week',
+      sendOpenAfter: false,
+      lastSendBot: 'office-laptop::副机管家'
+    }),
+    {
+      ...DEFAULT_PREFS,
+      sort: 'newest',
+      hiddenBots: ['小星'],
+      hiddenPriorities: ['low'],
+      tags: ['bug'],
+      due: 'week',
+      sendOpenAfter: false,
+      lastSendBot: 'office-laptop::副机管家'
+    }
   )
   assert.equal(parsePrefs({ view: 'archived', sort: 'due', due: 'bogus' }).view, 'archived')
   assert.equal(parsePrefs({ sort: 'due' }).sort, 'due')
   assert.equal(parsePrefs({ due: 'bogus' }).due, 'any')
+  assert.equal(parsePrefs({}).sendOpenAfter, true)
   assert.equal(cleanTitle('x'.repeat(60)).length, 40)
   assert.deepEqual(parseDraft('x'), EMPTY_FORM)
   assert.deepEqual(
@@ -93,20 +111,18 @@ test('parsePrefs and parseDraft fall back on anything malformed', () => {
       text: 'Half',
       priority: 'low',
       preview: true,
-      custom: true,
-      customProject: 'x',
       tags: 'a b',
       due: '2026-03-05',
+      bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop' },
       botItem: { botName: 'CEO', itemNumber: 276, uid: 'u-276', status: 'in_progress' }
     }),
     {
       ...EMPTY_FORM,
       text: 'Half',
       priority: 'low',
-      custom: true,
-      customProject: 'x',
       tags: 'a b',
       due: '2026-03-05',
+      bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop' },
       botItem: { botName: 'CEO', itemNumber: 276, uid: 'u-276', status: 'in_progress' }
     }
   )
@@ -132,48 +148,47 @@ test('lists: the old single title becomes the first list, and lists can be added
   assert.equal(removeList(added, 'default'), added)
 })
 
-test('a list\'s default project: set, none, or guessed from its name', () => {
-  const stored = parsePrefs({ lists: [{ id: 'web', title: 'Web', project: ' web ' }, { id: 'misc', title: 'Misc', project: '' }, { id: 'x', title: 'X', project: 3 }] })
-  assert.deepEqual(stored.lists.slice(1), [{ id: 'web', title: 'Web', project: 'web' }, { id: 'misc', title: 'Misc', project: '' }, { id: 'x', title: 'X' }])
-
-  const choices = ['orca', 'smb-cms', 'smbcms-old', 'web app']
-  const list = (title: string, project?: string) => ({ id: 'l', title, ...(project !== undefined ? { project } : {}) })
-  assert.equal(guessListProject(list('smbCMS'), choices), 'smb-cms')
-  assert.equal(guessListProject(list('Web-App'), choices), 'web app')
-  assert.equal(guessListProject(list('ORCA'), choices), 'orca')
-  assert.equal(guessListProject(list('Errands'), choices), undefined)
-  assert.equal(listProject(list('smbCMS', 'orca'), choices), 'orca')
-  assert.equal(listProject(list('smbCMS', NO_PROJECT), choices), undefined)
-
-  const prefs = addList(DEFAULT_PREFS, 'w', 'Work')
-  assert.equal(currentList(setListProject(prefs, 'w', 'orca')).project, 'orca')
-  assert.equal(currentList(setListProject(prefs, 'w', NO_PROJECT)).project, '')
-  assert.ok(!('project' in currentList(setListProject(setListProject(prefs, 'w', 'orca'), 'w', null))))
-})
-
-test('a new to-do starts in the list\'s project, unless one was picked by hand', () => {
-  const choices = ['orca', 'smb-cms']
-  const smb = { id: 's', title: 'smbCMS' }
-  const draft = { ...EMPTY_FORM, text: 'half', project: 'orca' }
-  assert.deepEqual(withListProject(draft, smb, choices), { ...draft, project: 'smb-cms' })
-  const picked = { ...draft, picked: true }
-  assert.equal(withListProject(picked, smb, choices), picked)
-  assert.equal(withListProject(draft, { id: 'e', title: 'Errands' }, choices), draft)
-})
-
-test('a form stands for trimmed fields and preserves bound botItem', () => {
+test('a form stands for trimmed fields, binds Bot, preserves bound botItem, and keeps legacy project on edit', () => {
   assert.deepEqual(fieldsOf({ ...EMPTY_FORM, text: '  Do it  ' }), { text: 'Do it' })
   const binding = { botName: 'CEO', itemNumber: 276, uid: 'u-276', status: 'in_progress' as const }
-  assert.deepEqual(fieldsOf({ ...EMPTY_FORM, text: 'x', project: 'web', priority: 'high', botItem: binding }), {
+  const bot = { name: '小星', id: 'b-star' }
+  assert.deepEqual(fieldsOf({ ...EMPTY_FORM, text: 'x', bot, priority: 'high', botItem: binding }), {
     text: 'x',
-    project: 'web',
+    bot,
     priority: 'high',
     botItem: binding
   })
-  assert.deepEqual(fieldsOf({ ...EMPTY_FORM, text: 'x', project: 'web', custom: true, customProject: ' errands ' }), {
-    text: 'x',
-    project: 'errands'
+
+  // Editing a legacy task with `project` preserves the historical `project` field untouched while updating `bot`.
+  const editedLegacy = updateTodo(seed, 'a', { ...formOf(seed[0]), text: 'Updated docs', bot: { name: '小星', id: 'b-star' } })
+  assert.equal(editedLegacy[0].project, 'orca')
+  assert.deepEqual(editedLegacy[0].bot, { name: '小星', id: 'b-star' })
+})
+
+test('startSendBubble locks bound Bot by default and preselects lastSendBot when unbound', () => {
+  assert.equal(botOptionKey({ name: '小星' }), '小星')
+  assert.equal(botOptionKey({ name: '副机管家', server: 'office-laptop' }), 'office-laptop::副机管家')
+  assert.equal(botDisplayLabel({ name: '副机管家', server: 'office-laptop' }), '副机管家 (office-laptop)')
+
+  // Bound task locks to todo.bot without opening picker.
+  const locked = startSendBubble(seed[2], availableBots, { sendOpenAfter: true })
+  assert.equal(locked.picking, false)
+  assert.deepEqual(locked.bot, { name: '小星', id: 'b-star' })
+  assert.equal(locked.openAfterSend, true)
+
+  // Unbound task opens picker and preselects lastSendBot (including remote bot).
+  const unbound = startSendBubble(seed[3], availableBots, {
+    sendOpenAfter: false,
+    lastSendBot: 'office-laptop::副机管家'
   })
+  assert.equal(unbound.picking, true)
+  assert.deepEqual(unbound.bot, { name: '副机管家', id: 'b-remote', server: 'office-laptop' })
+  assert.equal(unbound.openAfterSend, false)
+
+  // Gracefully handles empty availableBots without crashing.
+  const empty = startSendBubble(seed[3], [], { sendOpenAfter: true })
+  assert.equal(empty.picking, true)
+  assert.equal(empty.bot, undefined)
 })
 
 test('binds and unbinds Bot Items on a to-do and filters picker items by bot, query and open/closed', () => {
@@ -209,7 +224,7 @@ test('adds, edits, patches and removes tasks', () => {
   assert.deepEqual(addTodo([], { ...EMPTY_FORM, text: 'New', priority: 'low' }, 'n', 9), [
     { id: 'n', done: false, createdAt: 9, text: 'New', priority: 'low' }
   ])
-  const edited = updateTodo(seed, 'c', { ...formOf(seed[2]), text: 'Fixed', project: NO_PROJECT, priority: 'none' })
+  const edited = updateTodo(seed, 'c', { ...formOf(seed[2]), text: 'Fixed', bot: undefined, priority: 'none' })
   assert.deepEqual(edited[2], { id: 'c', done: false, createdAt: 3, text: 'Fixed' })
   assert.deepEqual(updateTodo(seed, 'c', { ...EMPTY_FORM, text: '' }), seed)
   assert.equal(patchTodo(seed, 'a', { done: true })[0].done, true)
@@ -237,22 +252,24 @@ test('pins open to-dos whose bound Bot Item is needs_you to the top, and searche
   // Once no longer needs_you, it returns to normal order.
   const resumed = todos.map((t) => (t.id === 'e' ? { ...t, botItem: { ...t.botItem!, status: 'in_progress' as const } } : t))
   assert.deepEqual(ids(visibleTodos(stateOf({ todos: resumed }), TODAY)), ['c', 'a', 'd', 'e'])
-  // Searching by item number or bot name finds the bound to-do.
+  // Searching by item number, bot name, or bound todo.bot finds matching tasks.
   assert.deepEqual(ids(visibleTodos(stateOf({ todos, search: 'item:280' }), TODAY)), ['e'])
-  assert.deepEqual(ids(visibleTodos(stateOf({ todos, search: 'CEO' }), TODAY)), ['e'])
+  assert.deepEqual(ids(visibleTodos(stateOf({ todos, search: 'CEO' }), TODAY)), ['e', 'a'])
+  assert.deepEqual(ids(visibleTodos(stateOf({ todos, search: '小星' }), TODAY)), ['c'])
 })
 
-test('lists the tab, filters, sorts, moves, nudges and All lists', () => {
+test('lists the tab, filters by Bot, sorts, moves, nudges and All lists', () => {
   assert.deepEqual(ids(visibleTodos(stateOf(), TODAY)), ['c', 'a', 'd'])
   assert.deepEqual(ids(visibleTodos(stateOf({ prefs: { ...DEFAULT_PREFS, view: 'done' } }), TODAY)), ['b'])
   assert.deepEqual(ids(visibleTodos(stateOf({ prefs: { ...DEFAULT_PREFS, view: 'all' } }), TODAY)), ['c', 'a', 'd', 'b'])
   assert.deepEqual(ids(visibleTodos(stateOf({ prefs: { ...DEFAULT_PREFS, sort: 'newest' } }), TODAY)), ['d', 'c', 'a'])
   assert.deepEqual(ids(visibleTodos(stateOf({ prefs: { ...DEFAULT_PREFS, sort: 'oldest' } }), TODAY)), ['a', 'c', 'd'])
 
-  assert.deepEqual(filterProjects(seed), ['orca', 'web', NO_PROJECT])
+  assert.deepEqual(filterBots(seed), ['CEO', '小星', NO_BOT])
   assert.equal(isFiltered(stateOf()), false)
-  assert.equal(isFiltered(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenProjects: ['web'] } })), true)
-  assert.deepEqual(projectChoices({ todos: seed, projects }), ['api', 'orca', 'web'])
+  assert.equal(isFiltered(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenBots: ['小星'] } })), true)
+  assert.deepEqual(ids(visibleTodos(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenBots: ['小星'] } }), TODAY)), ['a', 'd'])
+  assert.deepEqual(ids(visibleTodos(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenBots: [NO_BOT] } }), TODAY)), ['c', 'a'])
   assert.deepEqual(toggled(['a'], 'b'), ['a', 'b'])
   assert.deepEqual(toggled(['a', 'b'], 'a'), ['b'])
 

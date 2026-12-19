@@ -4,30 +4,34 @@ import { matchSlash } from '../core/slash.ts'
 import { dayOf } from '../core/todos.ts'
 import { addDays } from '../core/transfer.ts'
 import type { Todo } from '../core/types.ts'
-import type { OrcaProject } from '../protocol.ts'
-import { DEFAULT_PREFS, EMPTY_FORM, formOf, initialState, type UiState } from './state.ts'
+import type { AvailableBot } from '../worker/botItems.ts'
+import { DEFAULT_PREFS, EMPTY_FORM, formOf, initialState, startSendBubble, type UiState } from './state.ts'
 import { ageOf, composer, filterPopover, header, isLong, list, listsPopover, slashMenu, summary, toast } from './view.ts'
 
 const NOW = 10 * 24 * 60 * 60_000
 const minutes = (n: number) => NOW - n * 60_000
 const seed: Todo[] = [
-  { id: 'a', text: 'Write docs', done: false, createdAt: minutes(5), project: 'orca' },
-  { id: 'b', text: 'Ship it', done: true, createdAt: minutes(90), project: 'web' },
-  { id: 'c', text: 'Fix **login**\n- [ ] repro', done: false, createdAt: minutes(3000), project: 'web', priority: 'urgent' },
+  { id: 'a', text: 'Write docs', done: false, createdAt: minutes(5), project: 'orca', bot: { name: 'CEO', id: 'b-ceo' } },
+  { id: 'b', text: 'Ship it', done: true, createdAt: minutes(90), bot: { name: '小星', id: 'b-star' } },
+  {
+    id: 'c',
+    text: 'Fix **login**\n- [ ] repro',
+    done: false,
+    createdAt: minutes(3000),
+    project: 'web',
+    bot: { name: '小星', id: 'b-star' },
+    priority: 'urgent'
+  },
   { id: 'd', text: '<img src=x onerror=alert(1)>', done: false, createdAt: minutes(0) }
 ]
-const projects: OrcaProject[] = [
-  {
-    name: 'web',
-    workspaces: [
-      { id: 'web-main', kind: 'worktree', name: 'web', branch: 'main' },
-      { id: 'web-fix', kind: 'worktree', name: 'fix-login', branch: 'fix-login' }
-    ]
-  }
+const availableBots: AvailableBot[] = [
+  { id: 'b-ceo', name: 'CEO', agent: 'antigravity', paused: false },
+  { id: 'b-star', name: '小星', agent: 'antigravity', paused: false },
+  { id: 'b-remote', name: '副机管家', agent: 'pi', paused: false, server: 'office-laptop' }
 ]
 
 function stateOf(patch: Partial<UiState> = {}): UiState {
-  return { ...initialState(), todos: seed, projects, ...patch }
+  return { ...initialState(), todos: seed, availableBots, ...patch }
 }
 const count = (html: string, needle: string) => html.split(needle).length - 1
 
@@ -47,7 +51,7 @@ test('the header shows Focus Todo, refresh button, counts, and lights the filter
   assert.ok(plain.includes('data-act="search-toggle"'))
   assert.ok(!plain.includes('data-on="true"'))
 
-  const filtered = header(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenProjects: ['web'] }, popover: 'filter', adding: true }), NOW)
+  const filtered = header(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenBots: ['小星'] }, popover: 'filter', adding: true }), NOW)
   assert.ok(filtered.includes('data-on="true"'))
   assert.ok(filtered.includes('class="popover filter-popover"'))
 
@@ -64,10 +68,11 @@ test('the list menu has no agent skill, inbox, or Obsidian vault controls, and o
   assert.ok(html.includes('data-act="export-markdown"'))
   assert.ok(html.includes('data-act="export-json"'))
   assert.ok(html.includes('data-act="import"'))
-  // Removed legacy simple-todo mechanisms must not appear in UI.
+  // Removed legacy simple-todo and project-coupling mechanisms must not appear in UI.
   assert.ok(!html.includes('skill-toggle'))
   assert.ok(!html.includes('copy-inbox'))
   assert.ok(!html.includes('Let agents add to-dos'))
+  assert.ok(!html.includes('list-project-edit'))
 })
 
 test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summary, and unbind button', () => {
@@ -157,6 +162,106 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summ
   assert.ok(!html.includes('copy-handoff'))
 })
 
+test('de-projectized UI: form binds Bot (with remote source), cards show Bot badge & botChat backlink, filter filters by Bot, and Scheme B bubble works', () => {
+  // 1. Composer has Bot picker instead of Project picker / customProject input.
+  const formHtml = composer(
+    stateOf({
+      adding: true,
+      draft: { ...EMPTY_FORM, text: '核对激光标定', bot: { name: '小星', id: 'b-star' } },
+      picker: { field: 'bot', scope: 'add' }
+    })
+  )
+  assert.ok(formHtml.includes('data-act="picker-toggle" data-value="bot" data-scope="add"'))
+  assert.ok(formHtml.includes('data-act="pick-bot"'))
+  assert.ok(formHtml.includes('暂不绑定'))
+  assert.ok(formHtml.includes('副机管家 (office-laptop)'))
+  assert.ok(!formHtml.includes('data-value="project"'))
+  assert.ok(!formHtml.includes('customProject'))
+
+  // Empty bot catalog degrades gracefully without crashing.
+  const emptyBotForm = composer(
+    stateOf({
+      availableBots: [],
+      adding: true,
+      draft: EMPTY_FORM,
+      picker: { field: 'bot', scope: 'add' }
+    })
+  )
+  assert.ok(emptyBotForm.includes('暂不绑定'))
+  assert.ok(emptyBotForm.includes('暂无可用 Bot'))
+
+  // 2. Card hides legacy project dot/label & row menu omits Open project / Project color, while showing Bot chip, send button & botChat backlink.
+  const todosWithChat: Todo[] = [
+    {
+      id: 'x1',
+      text: '已发送任务',
+      done: false,
+      createdAt: NOW,
+      project: 'legacy-hidden',
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-new-1', sentAt: NOW },
+      botItem: { botName: 'CEO', itemNumber: 290, status: 'in_progress', title: 'Bot binding' }
+    },
+    {
+      id: 'x2',
+      text: '未绑任务',
+      done: false,
+      createdAt: NOW
+    }
+  ]
+  const listHtml = list(stateOf({ todos: todosWithChat }), NOW)
+  assert.ok(!listHtml.includes('meta-item project'))
+  assert.ok(!listHtml.includes('legacy-hidden'))
+  assert.ok(listHtml.includes('meta-item bot-chip'))
+  assert.ok(listHtml.includes('发给 小星 ✈'))
+  assert.ok(listHtml.includes('发给 Bot ✈'))
+  assert.ok(listHtml.includes('data-act="open-bot-chat" data-id="x1"'))
+  assert.ok(listHtml.includes('小星 · 新聊天'))
+  assert.ok(listHtml.includes('data-act="open-item" data-id="x1"'))
+
+  const menuHtml = list(stateOf({ todos: todosWithChat, row: { kind: 'menu', id: 'x1' } }), NOW)
+  assert.ok(!menuHtml.includes('Open project'))
+  assert.ok(!menuHtml.includes('Project color'))
+  assert.ok(!menuHtml.includes('data-act="jump"'))
+  assert.ok(!menuHtml.includes('data-act="color-pick"'))
+
+  // 3. Scheme B dispatch bubble: bound locked state with 临时换人 + note input + openAfterSend checkbox.
+  const lockedBubble = list(
+    stateOf({
+      todos: todosWithChat,
+      row: {
+        kind: 'send',
+        id: 'x1',
+        send: startSendBubble(todosWithChat[0], availableBots, { sendOpenAfter: true })
+      }
+    }),
+    NOW
+  )
+  assert.ok(lockedBubble.includes('class="section send-bubble"'))
+  assert.ok(lockedBubble.includes('data-act="send-switch-bot" data-id="x1"'))
+  assert.ok(lockedBubble.includes('临时换人'))
+  assert.ok(lockedBubble.includes('data-input="send-note" data-id="x1"'))
+  assert.ok(lockedBubble.includes('data-input="send-open-after" data-id="x1" checked'))
+  assert.ok(lockedBubble.includes('发完立即跳到新聊天'))
+  assert.ok(lockedBubble.includes('data-act="send-submit" data-id="x1"'))
+
+  // Picking state (unbound or after clicking 临时换人) shows selectable local & remote bots.
+  const pickingBubble = list(
+    stateOf({
+      todos: todosWithChat,
+      row: {
+        kind: 'send',
+        id: 'x2',
+        send: startSendBubble(todosWithChat[1], availableBots, { sendOpenAfter: false, lastSendBot: '小星' })
+      }
+    }),
+    NOW
+  )
+  assert.ok(pickingBubble.includes('data-act="send-pick-bot"'))
+  assert.ok(pickingBubble.includes('副机管家 (office-laptop)'))
+  assert.ok(!pickingBubble.includes('data-input="send-open-after" data-id="x2" checked'))
+})
+
 test('the Bot Item binding picker renders bot filter pills, search input, and open items first', () => {
   const html = list(
     stateOf({
@@ -206,9 +311,11 @@ test('the composer and editor support binding a Bot Item and retain all core fie
   assert.ok(editing.includes('data-act="form-bind-toggle" data-scope="edit"'))
 })
 
-test('core UI regions (filter, summary, progress, folding, slash, toast) stay intact', () => {
-  const filterHtml = filterPopover(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenProjects: ['web'], hiddenPriorities: ['low'] } }))
-  assert.equal(count(filterHtml, 'data-act="filter-project"'), 3)
+test('core UI regions (filter by Bot, summary, progress, folding, slash, toast) stay intact', () => {
+  const filterHtml = filterPopover(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenBots: ['小星'], hiddenPriorities: ['low'] } }))
+  assert.equal(count(filterHtml, 'data-act="filter-bot"'), 3)
+  assert.ok(filterHtml.includes('未绑定 Bot'))
+  assert.ok(!filterHtml.includes('data-act="filter-project"'))
   assert.equal(count(filterHtml, 'data-act="filter-priority"'), 5)
   assert.ok(summary(stateOf({ popover: 'view' }), NOW).includes('class="popover view-popover"'))
   assert.equal(isLong('short'), false)

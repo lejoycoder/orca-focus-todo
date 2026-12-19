@@ -4,6 +4,8 @@ import {
   BOT_ITEM_STATUSES,
   DEFAULT_LIST,
   PRIORITIES,
+  type BotBinding,
+  type BotChatLink,
   type BotItemBinding,
   type BotItemStatus,
   type Priority,
@@ -45,6 +47,54 @@ function isPriority(value: unknown): value is Priority {
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 /** A to-do's address, such as `WEB-12`. */
 export const REF = /^([A-Z0-9]{1,4})-([1-9]\d{0,8})$/
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+export function parseBot(value: unknown): BotBinding | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined
+  }
+  const raw = value as Record<string, unknown>
+  const name = nonEmptyString(raw.name)
+  if (!name) {
+    return undefined
+  }
+  const id = nonEmptyString(raw.id)
+  const server = nonEmptyString(raw.server)
+  return {
+    name,
+    ...(id ? { id } : {}),
+    ...(server ? { server } : {})
+  }
+}
+
+export function parseBotChat(value: unknown): BotChatLink | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined
+  }
+  const raw = value as Record<string, unknown>
+  const botName = nonEmptyString(raw.botName)
+  const sentAt = typeof raw.sentAt === 'number' && Number.isFinite(raw.sentAt) ? raw.sentAt : undefined
+  if (!botName || sentAt === undefined) {
+    return undefined
+  }
+  const botId = nonEmptyString(raw.botId)
+  const chatId = nonEmptyString(raw.chatId)
+  const title = nonEmptyString(raw.title)
+  const server = nonEmptyString(raw.server)
+  const messageId = nonEmptyString(raw.messageId)
+  return {
+    botName,
+    ...(botId ? { botId } : {}),
+    ...(chatId ? { chatId } : {}),
+    ...(title ? { title } : {}),
+    sentAt,
+    ...(server ? { server } : {}),
+    ...(messageId ? { messageId } : {})
+  }
+}
 
 export function parseBotItem(value: unknown): BotItemBinding | undefined {
   if (!value || typeof value !== 'object') {
@@ -112,6 +162,8 @@ export function parseTodos(stored: unknown): Todo[] {
       continue
     }
     const tags = Array.isArray(raw.tags) ? cleanTags(raw.tags) : []
+    const bot = parseBot(raw.bot)
+    const botChat = parseBotChat(raw.botChat)
     const botItem = parseBotItem(raw.botItem)
     todos.push({
       id: raw.id,
@@ -121,6 +173,8 @@ export function parseTodos(stored: unknown): Todo[] {
       done: raw.done === true,
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
       ...(typeof raw.project === 'string' && raw.project ? { project: raw.project } : {}),
+      ...(bot ? { bot } : {}),
+      ...(botChat ? { botChat } : {}),
       ...(isPriority(raw.priority) && raw.priority !== 'none' ? { priority: raw.priority } : {}),
       ...(tags.length > 0 ? { tags } : {}),
       ...(typeof raw.due === 'string' && DAY.test(raw.due) ? { due: raw.due } : {}),
@@ -253,6 +307,17 @@ export function projectsOf(todos: readonly Todo[]): string[] {
   return [...names].sort((a, b) => a.localeCompare(b))
 }
 
+/** Bound Bot names across tasks, sorted uniquely. */
+export function botsOf(todos: readonly Todo[]): string[] {
+  const names = new Set<string>()
+  for (const todo of todos) {
+    if (todo.bot?.name) {
+      names.add(todo.bot.name)
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b, 'en'))
+}
+
 /** A one-line plain name for a task: its first line of text, without Markdown markers. */
 export function titleOf(todo: Todo): string {
   const firstLine =
@@ -319,9 +384,9 @@ export function summaryOf(todos: readonly Todo[]): string {
   const lines = open.slice(0, SUMMARY_LIMIT).map((todo) => {
     const priority = priorityOf(todo)
     const flag = priority === 'none' ? '' : `[${PRIORITY_LABELS[priority]}] `
-    const project = todo.project ? ` (${todo.project})` : ''
+    const bot = todo.bot ? ` (${todo.bot.name}${todo.bot.server ? ` · ${todo.bot.server}` : ''})` : ''
     const item = todo.botItem ? ` [${todo.botItem.botName} #${todo.botItem.itemNumber}]` : ''
-    return `- ${flag}${titleOf(todo)}${project}${item}`
+    return `- ${flag}${titleOf(todo)}${bot}${item}`
   })
   if (open.length > SUMMARY_LIMIT) {
     lines.push(`...and ${open.length - SUMMARY_LIMIT} more`)

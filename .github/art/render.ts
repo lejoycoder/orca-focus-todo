@@ -17,10 +17,6 @@ const out = join(root, 'assets', 'screenshots')
 const work = mkdtempSync(join(tmpdir(), 'simple-todo-art-'))
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const WIDTH = 380
-const KINDS = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' }
-]
 
 const css = readFileSync(join(root, 'panel', 'panel.css'), 'utf8').replace(/url\('\.\/fonts\//g, `url('file://${join(root, 'panel', 'fonts')}/`)
 
@@ -48,7 +44,7 @@ function panelPage(scene: Scene, theme: Theme): string {
       <div id="header">${header(state, NOW)}</div>
       <div id="composer">${composer(state)}</div>
       <div id="summary">${summary(state, NOW)}</div>
-      <div id="list">${list(state, NOW, KINDS)}</div>
+      <div id="list">${list(state, NOW)}</div>
     </div></body></html>`
 }
 

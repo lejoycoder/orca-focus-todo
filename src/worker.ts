@@ -1,6 +1,9 @@
 // The plugin's worker. Because the manifest has a status bar item, Orca keeps it running while
 // the plugin is enabled. It keeps the status bar in step with the task list, polls local Orca Bot
 // Items for live status updates, syncs with local store.json, and runs due/archive chores.
+import { rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { applyChange, parseChange } from './core/listChange.ts'
 import { parseRefState, REFS_KEY } from './core/refs.ts'
@@ -12,10 +15,21 @@ import {
   storeSignature,
   type FocusTodoStore
 } from './core/store.ts'
-import { dayOf, parseTodos, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
-import { PREFS_KEY, TODOS_KEY, type Todo } from './core/types.ts'
+import { dayOf, listOf, parseBot, parseTodos, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
+import { PREFS_KEY, TODOS_KEY, type BotChatLink, type Todo } from './core/types.ts'
 import type { BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
-import { applyBotItems, fetchBotItems, parseBotItem, parseLocalBots } from './worker/botItems.ts'
+import {
+  applyBotItems,
+  buildBotSendBody,
+  extractSendMeta,
+  fetchBotItems,
+  matchNewBotChat,
+  parseAvailableBots,
+  parseBotChats,
+  parseBotItem,
+  parseLocalBots,
+  type AvailableBot
+} from './worker/botItems.ts'
 import { autoArchive, dueReminder, parseSettings, type Reminded, type Settings } from './worker/chores.ts'
 import { runOrcaCli, type OrcaCli } from './worker/cli.ts'
 import {
@@ -44,6 +58,9 @@ const BOT_ITEMS_CACHE_MS = 15_000
 const CHORES_MS = 60_000
 /** Delay between initial `bot chats open` and best-effort re-focus after Bot Home activation. */
 const DEFAULT_CHAT_FOCUS_DELAY_MS = 250
+/** Retry delays (ms) when looking up a newly created local Bot chat after `orchestration send`. */
+const DEFAULT_CHAT_LOOKUP_DELAYS_MS: readonly number[] = [0, 250, 500]
+const BOTS_LIST_CACHE_MS = 15_000
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -86,6 +103,8 @@ export interface WorkerOptions {
   watchDebounceMs?: number
   /** Delay before re-focusing a Bot Item chat tab (ms). Defaults to 250. */
   chatFocusDelayMs?: number
+  /** Retry delays (ms) for looking up a newly created local Bot chat after send. Defaults to [0, 250, 500]. */
+  chatLookupDelaysMs?: readonly number[]
 }
 
 /** What a test may ask the worker to do now, instead of waiting for its timers. */
@@ -127,6 +146,10 @@ function start(
     typeof options.chatFocusDelayMs === 'number' && Number.isFinite(options.chatFocusDelayMs) && options.chatFocusDelayMs >= 0
       ? options.chatFocusDelayMs
       : DEFAULT_CHAT_FOCUS_DELAY_MS
+  const chatLookupDelaysMs =
+    Array.isArray(options.chatLookupDelaysMs) && options.chatLookupDelaysMs.length > 0
+      ? options.chatLookupDelaysMs
+      : DEFAULT_CHAT_LOOKUP_DELAYS_MS
   let stopped = false
   let lastSignature = ''
 
@@ -466,7 +489,22 @@ function start(
   // --- Bot Items polling & live sync -------------------------------------------------------
 
   let catalogCache: BotItemsCatalog | null = null
+  let botsCache: { bots: AvailableBot[]; fetchedAt: number } | null = null
   let inFlightRefresh: Promise<BotItemsCatalog> | null = null
+
+  async function listAvailableBots(refresh = false): Promise<AvailableBot[]> {
+    if (!refresh && botsCache && Date.now() - botsCache.fetchedAt < BOTS_LIST_CACHE_MS) {
+      return botsCache.bots
+    }
+    const listed = await cli(['bot', 'list'], { timeoutMs: 6_000 })
+    const bots = parseAvailableBots(listed)
+    botsCache = { bots, fetchedAt: Date.now() }
+    return bots
+  }
+
+  orca.panels.handle('bots.list', (input) =>
+    attempt(async () => ({ bots: await listAvailableBots(input?.refresh === true) }))
+  )
 
   async function syncBotItems(): Promise<BotItemsCatalog> {
     if (inFlightRefresh) {
@@ -476,8 +514,14 @@ function start(
       const boundTodos = (await loadTodos()).filter((todo) => todo.botItem && todo.archivedAt === undefined)
       const fetched = await fetchBotItems(cli, boundTodos, (message) => orca.log(message))
       const now = Date.now()
-      const catalog: BotItemsCatalog = { bots: fetched.bots, items: fetched.items, fetchedAt: now }
+      const catalog: BotItemsCatalog = {
+        bots: fetched.bots,
+        allBots: fetched.allBots,
+        items: fetched.items,
+        fetchedAt: now
+      }
       catalogCache = catalog
+      botsCache = { bots: fetched.allBots, fetchedAt: now }
 
       const { autoTickOnItemDone } = await settings()
       let becameNeedsYou: Todo[] = []
@@ -523,6 +567,76 @@ function start(
   )
 
   orca.panels.handle('botItems.refresh', () => attempt(() => syncBotItems()))
+
+  /**
+   * Shared two-phase local Bot chat opener used by `botItems.open`, `botChat.open`, and `botChat.send`:
+   * 1. Activate Bot Home workspace so Orca initializes the Bot's tab model.
+   * 2. Two-phase `bot chats open <chatId> --bot <botName> --focus` with short settle delay.
+   * 3. Degrade gracefully to `{ ok: true, target: 'workspace' }` when Bot Home opened.
+   */
+  async function openBotChatTarget(target: {
+    botName: string
+    botId?: string
+    chatId?: string
+    label: string
+  }): Promise<Outcome<{ target: 'chat' | 'workspace' }>> {
+    const { botName, botId, chatId, label } = target
+    let workspaceOpened = false
+    let workspaceError = ''
+    if (orca.host.has('workspace.list') && orca.host.has('workspace.open')) {
+      try {
+        const { workspaces } = await orca.host.call('workspace.list')
+        const home = findBotHomeWorkspace(workspaces, botName, botId)
+        if (home) {
+          await orca.host.call('workspace.open', { workspaceId: home.id })
+          recordWorkspaceContext({
+            workspaceId: home.id,
+            displayName: home.name,
+            branch: home.branch ?? undefined
+          })
+          workspaceOpened = true
+        }
+      } catch (error) {
+        workspaceError = messageOf(error)
+        orca.log(`could not open Bot Home workspace for ${botName}: ${workspaceError}`)
+      }
+    }
+
+    let chatError = ''
+    if (chatId) {
+      const openChatArgs = ['bot', 'chats', 'open', chatId, '--bot', botName, '--focus']
+      try {
+        await cli(openChatArgs)
+        if (chatFocusDelayMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, chatFocusDelayMs))
+        }
+        if (!stopped) {
+          try {
+            await cli(openChatArgs)
+          } catch (error) {
+            orca.log(`could not re-focus chat ${chatId} for ${label}: ${messageOf(error)}`)
+          }
+        }
+        return { ok: true, target: 'chat' as const }
+      } catch (error) {
+        chatError = messageOf(error)
+        orca.log(`could not open chat ${chatId} for ${label}: ${chatError}`)
+      }
+    }
+
+    if (workspaceOpened) {
+      return { ok: true, target: 'workspace' as const }
+    }
+
+    return {
+      ok: false,
+      error: chatError
+        ? `Could not open ${label}: ${chatError}`
+        : workspaceError
+          ? `Could not open ${label}: ${workspaceError}`
+          : `Could not find a chat or Home workspace for ${label}.`
+    }
+  }
 
   orca.panels.handle('botItems.open', async (input): Promise<Outcome<{ target: 'chat' | 'workspace' }>> => {
     const botName = typeof input?.botName === 'string' ? input.botName.trim() : ''
@@ -614,65 +728,202 @@ function start(
       }
     }
 
-    // 1. Activate target Bot Home first so Orca initializes the Bot's tab model before focusing a chat.
-    let workspaceOpened = false
-    let workspaceError = ''
-    if (orca.host.has('workspace.list') && orca.host.has('workspace.open')) {
-      try {
-        const { workspaces } = await orca.host.call('workspace.list')
-        const home = findBotHomeWorkspace(workspaces, botName, botId)
-        if (home) {
-          await orca.host.call('workspace.open', { workspaceId: home.id })
-          recordWorkspaceContext({
-            workspaceId: home.id,
-            displayName: home.name,
-            branch: home.branch ?? undefined
-          })
-          workspaceOpened = true
-        }
-      } catch (error) {
-        workspaceError = messageOf(error)
-        orca.log(`could not open Bot Home workspace for ${botName}: ${workspaceError}`)
-      }
-    }
+    return openBotChatTarget({ botName, botId, chatId, label: `${botName} #${itemNumber}` })
+  })
 
-    // 2. Two-phase chat focus: first open/mount the chat tab, then re-focus after a short settle window.
-    let chatError = ''
-    if (chatId) {
-      const openChatArgs = ['bot', 'chats', 'open', chatId, '--bot', botName, '--focus']
-      try {
-        await cli(openChatArgs)
-        if (chatFocusDelayMs > 0) {
-          await new Promise<void>((resolve) => setTimeout(resolve, chatFocusDelayMs))
+  orca.panels.handle(
+    'botChat.open',
+    async (input): Promise<Outcome<{ target: 'chat' | 'workspace' | 'remote'; message?: string }>> => {
+      const botName = typeof input?.botName === 'string' ? input.botName.trim() : ''
+      if (!botName) {
+        return { ok: false, error: 'Missing Bot name.' }
+      }
+      const server = typeof input?.server === 'string' && input.server.trim() ? input.server.trim() : undefined
+      const chatId = typeof input?.chatId === 'string' && input.chatId.trim() ? input.chatId.trim() : undefined
+      const botId =
+        (typeof input?.botId === 'string' && input.botId.trim() ? input.botId.trim() : undefined) ??
+        botsCache?.bots.find((b) => b.name.toLowerCase() === botName.toLowerCase() && b.server === server)?.id
+
+      if (server) {
+        return {
+          ok: true,
+          target: 'remote',
+          message: `该聊天位于远程机器 ${server}（${botName}），请在目标机器查看。`
         }
-        if (!stopped) {
+      }
+      return openBotChatTarget({ botName, botId, chatId, label: `${botName} 新聊天` })
+    }
+  )
+
+  orca.panels.handle('botChat.send', (input) =>
+    attempt(async () => {
+      const todoId = typeof input?.todoId === 'string' ? input.todoId.trim() : ''
+      const cleanBot = parseBot(input?.bot)
+      if (!todoId || !cleanBot) {
+        throw new Error('请选择要发送的目标 Bot。')
+      }
+      const note = typeof input?.note === 'string' ? input.note.trim() : ''
+      const openAfterSend = input?.openAfterSend !== false
+
+      const [todos, storedPrefs] = await Promise.all([loadTodos(), orca.storage.get(PREFS_KEY)])
+      const todo = todos.find((t) => t.id === todoId)
+      if (!todo) {
+        throw new Error('找不到对应的待办任务。')
+      }
+      const rawPrefs =
+        storedPrefs && typeof storedPrefs === 'object' && !Array.isArray(storedPrefs)
+          ? (storedPrefs as Record<string, unknown>)
+          : {}
+      const lists = parseLists(rawPrefs)
+      const categoryTitle = lists.find((l) => l.id === listOf(todo))?.title
+
+      const cachedBot = botsCache?.bots.find(
+        (b) =>
+          b.name.toLowerCase() === cleanBot.name.toLowerCase() &&
+          (cleanBot.server ? b.server === cleanBot.server : !b.server)
+      )
+      const resolvedBotId = cleanBot.id ?? cachedBot?.id
+      const server = cleanBot.server
+      const subject = titleOf(todo) || 'Focus Todo'
+      const body = buildBotSendBody({ todo, categoryTitle, note })
+
+      // Record existing chats for local bots before sending so we can diff out the new chat ID.
+      let beforeIds = new Set<string>()
+      if (!server) {
+        try {
+          const beforeRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
+          beforeIds = new Set(parseBotChats(beforeRaw).map((c) => c.id))
+        } catch (error) {
+          orca.log(`could not list chats before send for ${cleanBot.name}: ${messageOf(error)}`)
+        }
+      }
+
+      const tmpFile = join(
+        tmpdir(),
+        `focus-todo-send-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.md`
+      )
+      let sendRaw: unknown
+      try {
+        await writeFile(tmpFile, body, 'utf8')
+        // Worker has no ORCA_TERMINAL_HANDLE; `--from focus-todo` is mandatory and `--on <server>` must precede `--to`.
+        const sendArgs = [
+          'orchestration',
+          'send',
+          '--from',
+          'focus-todo',
+          ...(server ? ['--on', server] : []),
+          '--to',
+          `bot:${cleanBot.name}`,
+          '--chat',
+          'new',
+          '--type',
+          'handoff',
+          '--subject',
+          subject,
+          '--body-file',
+          tmpFile,
+          '--full'
+        ]
+        sendRaw = await cli(sendArgs, { timeoutMs: 20_000 })
+      } finally {
+        await rm(tmpFile, { force: true }).catch(() => undefined)
+      }
+
+      const meta = extractSendMeta(sendRaw)
+      let chatId = meta.chatId
+      let chatTitle = meta.title
+
+      // For local bots, if `--full --json` did not include chatId directly, match newly added chat via `bot chats`.
+      if (!server && !chatId) {
+        for (const delay of chatLookupDelaysMs) {
+          if (stopped) {
+            break
+          }
+          if (delay > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, delay))
+          }
           try {
-            await cli(openChatArgs)
+            const afterRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
+            const matched = matchNewBotChat(parseBotChats(afterRaw), beforeIds, subject)
+            if (matched) {
+              chatId = matched.id
+              chatTitle = chatTitle ?? matched.title
+              break
+            }
           } catch (error) {
-            orca.log(`could not re-focus chat ${chatId} for ${botName} #${itemNumber}: ${messageOf(error)}`)
+            orca.log(`could not query chats after send for ${cleanBot.name}: ${messageOf(error)}`)
           }
         }
-        return { ok: true, target: 'chat' as const }
-      } catch (error) {
-        chatError = messageOf(error)
-        orca.log(`could not open chat ${chatId} for ${botName} #${itemNumber}: ${chatError}`)
       }
-    }
 
-    // 3. Degrade gracefully if Bot Home was already activated.
-    if (workspaceOpened) {
-      return { ok: true, target: 'workspace' as const }
-    }
+      const botChat: BotChatLink = {
+        botName: cleanBot.name,
+        ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+        ...(chatId ? { chatId } : {}),
+        ...(chatTitle ? { title: chatTitle } : {}),
+        sentAt: Date.now(),
+        ...(server ? { server } : {}),
+        ...(meta.messageId ? { messageId: meta.messageId } : {})
+      }
 
-    return {
-      ok: false,
-      error: chatError
-        ? `Could not open ${botName} #${itemNumber}: ${chatError}`
-        : workspaceError
-          ? `Could not open ${botName} #${itemNumber}: ${workspaceError}`
-          : `Could not find a chat or Home workspace for ${botName} #${itemNumber}.`
-    }
-  })
+      const boundBot = {
+        name: cleanBot.name,
+        ...(resolvedBotId ? { id: resolvedBotId } : {}),
+        ...(server ? { server } : {})
+      }
+
+      await changeTodos((current) =>
+        current.map((item) =>
+          item.id === todoId
+            ? {
+                ...item,
+                // Auto-write `todo.bot` when the task was unbound; keep existing binding on temporary switch.
+                ...(item.bot ? {} : { bot: boundBot }),
+                botChat
+              }
+            : item
+        )
+      )
+
+      if (server) {
+        return {
+          botChat,
+          opened: 'remote' as const,
+          message: `已发给远程 Bot ${cleanBot.name}（${server}）开启新聊天`
+        }
+      }
+
+      if (openAfterSend) {
+        const opened = await openBotChatTarget({
+          botName: cleanBot.name,
+          botId: resolvedBotId,
+          chatId,
+          label: `${cleanBot.name} 新聊天`
+        })
+        if (opened.ok) {
+          return {
+            botChat,
+            opened: opened.target,
+            message:
+              opened.target === 'chat'
+                ? `已发给 ${cleanBot.name} 并打开新聊天`
+                : `已发给 ${cleanBot.name}，已打开工作区`
+          }
+        }
+        return {
+          botChat,
+          opened: 'skipped' as const,
+          message: `已发给 ${cleanBot.name} 开启新聊天（跳转失败：${opened.error}）`
+        }
+      }
+
+      return {
+        botChat,
+        opened: 'skipped' as const,
+        message: `已发给 ${cleanBot.name} 开启新聊天`
+      }
+    })
+  )
 
   // --- chores ------------------------------------------------------------------------------
 

@@ -12,7 +12,12 @@ A clean, global personal to-do sidebar plugin for [Orca](https://github.com/orca
   - Drag any task card directly onto a category pill to re-categorize it (with drop highlight and undo toast), or pick/change categories in the New / Edit form.
   - Deleting a non-default category safely moves its tasks back to the default category (the default category can never be deleted).
   - Switching to `全部` groups tasks by category with persisted collapse/expand toggles, while keeping `Needs you` pinned above every category group.
-  - Supports Markdown cards with interactive sub-checklists, priorities (`Urgent`, `High`, `Medium`, `Low`), due dates & desktop reminders, `#tags`, Orca `project` color dots, card tints, search, filtering, sorting, and drag-and-drop / keyboard reordering.
+  - Supports Markdown cards with interactive sub-checklists, priorities (`Urgent`, `High`, `Medium`, `Low`), due dates & desktop reminders, `#tags`, Bot binding badges, card tints, search (including Bot names), Bot/priority/tag/due filtering, sorting, and drag-and-drop / keyboard reordering.
+- **Direct Bot Binding & One-Click New Chat Dispatch (Scheme B)**:
+  - Bind any to-do directly to an Orca Bot (local or paired remote, e.g. `副机管家 (office-laptop)`) right in the New / Edit form or via CLI `--bot <name>`, and filter/search tasks by Bot (including `未绑定 Bot`).
+  - Click `发给 <Bot> ✈` / `发给 Bot ✈` on any card to open a compact inline dispatch bubble: bound tasks lock to the bound Bot with a one-click `临时换人` switch; unbound tasks preselect the last used Bot and write `todo.bot` back on success; press `Enter` in the optional one-line note box to send immediately.
+  - Sends via `orca orchestration send --from focus-todo --chat new --type handoff --body-file <tmp>` (adding `--on <server>` for remote Bots), resolves the newly created chat ID for local Bots, writes a clickable `💬 <Bot> · 新聊天 ↗` backlink (`todo.botChat`) onto the card, and optionally jumps straight to the new chat (remembering the `发完立即跳到新聊天` preference).
+  - Backward-compatible with legacy `store.json` files carrying `project` fields without losing data.
 - **Single Local `store.json` + Zero-Dependency CLI (`bin/focus-todo.mjs`)**:
   - Stores `todos`, `lists` (top-level categories), and `refs` in a single local source-of-truth file: `~/.orca/focus-todo/store.json` (`schemaVersion: 1`, overridable via `ORCA_FOCUS_TODO_DIR`).
   - Smooth first-run migration from legacy `orca.storage` with zero data loss; panel view preferences (`view`, `sort`, `collapsedLists`, filters, colors) remain in `orca.storage`.
@@ -40,12 +45,12 @@ Zero external dependencies (requires Node.js 22.18+/24+):
 # List categories with total & open counts
 node bin/focus-todo.mjs categories [--json]
 
-# List tasks (defaults to --open)
-node bin/focus-todo.mjs list [--category <id|title>] [--open|--done|--all|--archived] [--json]
+# List tasks (defaults to --open; filter by category and/or bound Bot)
+node bin/focus-todo.mjs list [--category <id|title>] [--bot <name|none>] [--open|--done|--all|--archived] [--json]
 
 # Add a task (unknown or omitted --category falls back to the default category)
 node bin/focus-todo.mjs add "<text>" [--category <id|title>] [--priority urgent|high|medium|low|none] \
-  [--due YYYY-MM-DD] [--tag <t> ...] [--project <p>] [--item <Bot#N>] [--json]
+  [--due YYYY-MM-DD] [--tag <t> ...] [--bot <name|none>] [--item <Bot#N>] [--json]
 
 # Mark done or reopen
 node bin/focus-todo.mjs done <id|ref> [--undo] [--json]
@@ -55,7 +60,7 @@ node bin/focus-todo.mjs move <id|ref> --category <id|title> [--json]
 
 # Update task fields (use "none" or --clear-tags to clear)
 node bin/focus-todo.mjs update <id|ref> [--text <t>] [--category <id|title>] [--priority <p>] \
-  [--due <YYYY-MM-DD|none>] [--tag <t> ...] [--clear-tags] [--project <p|none>] [--item <Bot#N|none>] [--json]
+  [--due <YYYY-MM-DD|none>] [--tag <t> ...] [--clear-tags] [--bot <name|none>] [--item <Bot#N|none>] [--json]
 ```
 
 Set `ORCA_FOCUS_TODO_DIR` to point the CLI (and plugin worker) at an isolated directory for testing or scripts.

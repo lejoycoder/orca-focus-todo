@@ -5,7 +5,6 @@ import { applyChange, diffTodos, isEmptyChange, type ListChange } from '../core/
 import { completeTaskBox, continueList } from '../core/markdown.ts'
 import { toggleTaskBox } from '../core/markdownHtml.ts'
 import { isHue } from '../core/palette.ts'
-import { isProjectColor, withProjectColors } from '../core/projectColors.ts'
 import { parseRefState, REFS_KEY, withRefs, type RefState } from '../core/refs.ts'
 import { applySlash, matchSlash, slashQuery } from '../core/slash.ts'
 import { dayOf, parseTodos } from '../core/todos.ts'
@@ -17,22 +16,21 @@ import {
   addTodo,
   bindingFromItem,
   bindTodoItem,
+  botChoicesWithCurrent,
+  botOptionKey,
   currentList,
   EMPTY_BIND,
   EMPTY_FORM,
-  filterProjects,
-  findWorkspace,
+  filterBots,
   formOf,
   initialState,
   listTodos,
   moveTodo,
   moveTodoToCategory,
-  NO_PROJECT,
   nudgeTodo,
   parseDraft,
   parsePrefs,
   patchTodo,
-  projectChoices,
   removeList,
   removeListFallback,
   removeTodos,
@@ -40,13 +38,11 @@ import {
   setArchived,
   setDone,
   setList,
-  setListProject,
+  startSendBubble,
   toggled,
   unbindTodoItem,
   updateTodo,
   visibleTodos,
-  withListProject,
-  workspaceRef,
   type DueFilter,
   type Prefs,
   type Sort,
@@ -56,12 +52,11 @@ import {
 } from './state.ts'
 import { createVisibilityTracker, hasPanelLayoutSize, type PanelVisibilitySignals } from './visibility.ts'
 import {
+  BOT_PREFIX,
   composer,
   header,
   list,
-  LIST_PROJECT_AUTO,
-  NO_PROJECT_CHOICE,
-  PROJECT_PREFIX,
+  NO_BOT_CHOICE,
   slashMenu,
   summary,
   toast
@@ -282,7 +277,6 @@ function setTodos(todos: Todo[]): void {
   }
   const before = state.todos
   state.todos = given.todos
-  colorProjects()
   const change = diffTodos(before, state.todos)
   if (!isEmptyChange(change, before)) {
     void storeChange(change)
@@ -322,15 +316,7 @@ async function readTodos(): Promise<void> {
   }
   if (JSON.stringify(next) !== JSON.stringify(state.todos)) {
     state.todos = next
-    colorProjects()
     render()
-  }
-}
-
-function colorProjects(): void {
-  const colors = withProjectColors(state.prefs.projectColors, state.todos)
-  if (colors !== state.prefs.projectColors) {
-    setPrefs({ projectColors: colors })
   }
 }
 
@@ -393,11 +379,21 @@ async function ask<T extends object>(request: Promise<Outcome<T>>): Promise<Outc
   }
 }
 
-async function loadProjects(): Promise<void> {
-  const outcome = await ask(orca.plugin.request('projects.list'))
+async function loadAvailableBots(refresh = false): Promise<void> {
+  const outcome = await ask(orca.plugin.request('bots.list', { refresh }))
   if (outcome.ok) {
-    state.projects = outcome.projects
-    applyListProject()
+    state.availableBots = outcome.bots
+    // If an unbound send bubble is open without a selected bot yet, preselect from the freshly loaded catalog.
+    if (state.row?.kind === 'send' && !state.row.send.bot) {
+      const todo = todoOf(state.row.id)
+      if (todo) {
+        const next = startSendBubble(todo, state.availableBots, state.prefs)
+        state.row = {
+          ...state.row,
+          send: { ...state.row.send, bot: next.bot }
+        }
+      }
+    }
     render(['composer', 'list'])
   }
 }
@@ -409,7 +405,7 @@ async function loadBotItems(refresh = false, announce = false): Promise<void> {
     return
   }
   state.botItemsLoading = true
-  render(['header', ...(state.row?.kind === 'bind' ? (['list'] as const) : []), ...(state.formBind ? formRegion(state.formBind.scope) : [])])
+  render(['header', ...(state.row?.kind === 'bind' || state.row?.kind === 'send' ? (['list'] as const) : []), ...(state.formBind ? formRegion(state.formBind.scope) : [])])
 
   const outcome = await ask(
     refresh ? orca.plugin.request('botItems.refresh') : orca.plugin.request('botItems.list', { refresh: false })
@@ -417,6 +413,9 @@ async function loadBotItems(refresh = false, announce = false): Promise<void> {
   state.botItemsLoading = false
   if (outcome.ok) {
     state.bots = outcome.bots
+    if (outcome.allBots) {
+      state.availableBots = outcome.allBots
+    }
     state.botItems = outcome.items
     state.botItemsLoaded = true
     await readTodos()
@@ -451,6 +450,69 @@ async function openBotItem(todo: Todo): Promise<void> {
   }
 }
 
+async function openBotChat(todo: Todo): Promise<void> {
+  const chat = todo.botChat
+  if (!chat) {
+    return
+  }
+  const outcome = await ask(
+    orca.plugin.request('botChat.open', {
+      botName: chat.botName,
+      ...(chat.botId ? { botId: chat.botId } : {}),
+      ...(chat.chatId ? { chatId: chat.chatId } : {}),
+      ...(chat.server ? { server: chat.server } : {}),
+      ...(chat.messageId ? { messageId: chat.messageId } : {})
+    })
+  )
+  if (!outcome.ok) {
+    showToast('danger', outcome.error)
+  } else if (outcome.target === 'remote' && outcome.message) {
+    showToast('neutral', outcome.message)
+  }
+}
+
+async function submitSendToBot(todoId: string): Promise<void> {
+  if (state.row?.kind !== 'send' || state.row.id !== todoId) {
+    return
+  }
+  const { send } = state.row
+  if (!send.bot || send.sending) {
+    return
+  }
+  const selectedBot = send.bot
+  const openAfterSend = send.openAfterSend
+  const note = send.note
+  setPrefs({
+    sendOpenAfter: openAfterSend,
+    lastSendBot: botOptionKey(selectedBot)
+  })
+  state.row = { ...state.row, send: { ...send, sending: true } }
+  render(['list'])
+
+  const outcome = await ask(
+    orca.plugin.request('botChat.send', {
+      todoId,
+      bot: selectedBot,
+      ...(note.trim() ? { note: note.trim() } : {}),
+      openAfterSend
+    })
+  )
+  if (!outcome.ok) {
+    if (state.row?.kind === 'send' && state.row.id === todoId) {
+      state.row = { ...state.row, send: { ...state.row.send, sending: false } }
+    }
+    render(['list'])
+    showToast('danger', `发送失败：${outcome.error}`)
+    return
+  }
+  if (state.row?.kind === 'send' && state.row.id === todoId) {
+    state.row = null
+  }
+  await readTodos()
+  render()
+  showToast('success', outcome.message)
+}
+
 // --- forms ---------------------------------------------------------------------------------
 
 function formIn(scope: string): TaskForm | null {
@@ -471,10 +533,13 @@ function pickerElements(scope: string, field: string, button = false): HTMLEleme
   return [...document.querySelectorAll<HTMLElement>(selector)]
 }
 
-function togglePicker(field: 'project' | 'priority' | 'list', scope: 'add' | 'edit'): void {
+function togglePicker(field: 'bot' | 'priority' | 'list', scope: 'add' | 'edit'): void {
   const open = state.picker?.field === field && state.picker.scope === scope
   state.picker = open ? null : { field, scope }
   state.popover = null
+  if (!open && field === 'bot' && state.availableBots.length === 0) {
+    void loadAvailableBots(false)
+  }
   render(scope === 'add' ? ['header', 'composer'] : ['header', 'list'])
   if (!open) {
     const choices = pickerElements(scope, field)
@@ -496,28 +561,21 @@ function closePicker(refocus: boolean): void {
   }
 }
 
-function applyListProject(): void {
-  const next = withListProject(state.draft, currentList(state.prefs), projectChoices(state))
-  if (next !== state.draft) {
-    state.draft = next
-    saveDraftSoon()
-  }
-}
-
-function pickProject(scope: string, value: string): void {
+function pickBot(scope: string, value: string): void {
   state.picker = null
-  if (value === 'other') {
-    changeForm(scope, { custom: true, picked: true })
-    render(formRegion(scope))
-    return focusField('customProject', scope)
+  if (value === NO_BOT_CHOICE || !value.startsWith(BOT_PREFIX)) {
+    clearFormBot(scope)
+  } else {
+    const key = value.slice(BOT_PREFIX.length)
+    const form = formIn(scope)
+    const choices = botChoicesWithCurrent(state.availableBots, form?.bot)
+    const found = choices.find((b) => botOptionKey(b).toLowerCase() === key.toLowerCase())
+    if (found) {
+      changeForm(scope, { bot: found })
+    }
   }
-  changeForm(scope, {
-    custom: false,
-    picked: true,
-    project: value !== NO_PROJECT_CHOICE && value.startsWith(PROJECT_PREFIX) ? value.slice(PROJECT_PREFIX.length) : NO_PROJECT
-  })
   render(formRegion(scope))
-  pickerElements(scope, 'project', true)[0]?.focus()
+  pickerElements(scope, 'bot', true)[0]?.focus()
 }
 
 function changeForm(scope: string, patch: Partial<TaskForm>): void {
@@ -526,6 +584,17 @@ function changeForm(scope: string, patch: Partial<TaskForm>): void {
     saveDraftSoon()
   } else if (state.row?.kind === 'edit') {
     state.row = { ...state.row, form: { ...state.row.form, ...patch } }
+  }
+}
+
+function clearFormBot(scope: string): void {
+  if (scope === 'add') {
+    const { bot: _bot, ...rest } = state.draft
+    state.draft = rest
+    saveDraftSoon()
+  } else if (state.row?.kind === 'edit') {
+    const { bot: _bot, ...rest } = state.row.form
+    state.row = { ...state.row, form: rest }
   }
 }
 
@@ -553,12 +622,7 @@ function submitForm(scope: string): void {
   if (scope === 'add') {
     const targetList = form.list && state.prefs.lists.some((item) => item.id === form.list) ? form.list : state.prefs.list
     setTodos(addTodo(state.todos, { ...form, list: targetList }, newId(), Date.now(), targetList))
-    const project = (form.custom ? form.customProject : form.project).trim()
-    state.draft = withListProject(
-      { ...EMPTY_FORM, project, list: state.prefs.list },
-      currentList(state.prefs),
-      projectChoices(state)
-    )
+    state.draft = { ...EMPTY_FORM, list: state.prefs.list }
     save(DRAFT_KEY, state.draft)
     state.adding = false
   } else if (form.id) {
@@ -580,36 +644,8 @@ function closeForm(scope: string): void {
   render(['header', 'composer', 'list'])
 }
 
-// --- opening local workspaces --------------------------------------------------------------
-
 function todoOf(id: string | undefined): Todo | undefined {
   return state.todos.find((todo) => todo.id === id)
-}
-
-async function openWorkspace(workspaceId: string): Promise<void> {
-  const workspace = findWorkspace(state.projects, workspaceId)
-  if (!workspace) {
-    return
-  }
-  state.row = null
-  render(['list'])
-  const outcome = await ask(orca.plugin.request('workspace.open', workspaceRef(workspace)))
-  if (!outcome.ok) {
-    showToast('danger', `Could not open ${workspace.name}: ${outcome.error}`)
-  }
-}
-
-function jump(todo: Todo): void {
-  const project = state.projects.find((candidate) => candidate.name === todo.project)
-  if (!project) {
-    return
-  }
-  if (project.workspaces.length === 1) {
-    void openWorkspace(project.workspaces[0].id)
-  } else {
-    state.row = { kind: 'jump', id: todo.id }
-    render(['list'])
-  }
 }
 
 // --- re-ordering ---------------------------------------------------------------------------
@@ -786,7 +822,6 @@ function endRename(keep: boolean): void {
     const next = renameList(state.prefs, state.prefs.list, input.value)
     if (currentList(next).title !== currentList(state.prefs).title) {
       setPrefs(next)
-      applyListProject()
     }
   }
   render(['header', 'composer'])
@@ -797,7 +832,6 @@ function endRename(keep: boolean): void {
 function pickList(id: string): void {
   setPrefs({ list: id })
   state.draft = { ...state.draft, list: id }
-  applyListProject()
   state.allLists = false
   state.popover = null
   state.row = null
@@ -811,23 +845,6 @@ function showAllLists(): void {
   state.row = null
   state.confirmClear = false
   render()
-}
-
-function pickListProject(value: string): void {
-  const id = state.pickingListProject
-  state.pickingListProject = null
-  if (!id) {
-    return render(['header'])
-  }
-  const project =
-    value === LIST_PROJECT_AUTO ? null : value.startsWith(PROJECT_PREFIX) ? value.slice(PROJECT_PREFIX.length) : NO_PROJECT
-  setPrefs(setListProject(state.prefs, id, project))
-  if (id === state.prefs.list) {
-    state.draft = { ...state.draft, picked: false }
-    applyListProject()
-    saveDraftSoon()
-  }
-  render(['header', 'summary', 'composer'])
 }
 
 function newList(): void {
@@ -985,7 +1002,6 @@ function onAct(act: string, target: HTMLElement): void {
       state.popover = state.popover === 'lists' ? null : 'lists'
       state.confirmList = null
       state.listsMore = false
-      state.pickingListProject = null
       return render(['header', 'summary'])
     case 'lists-more':
       state.listsMore = !state.listsMore
@@ -1004,14 +1020,6 @@ function onAct(act: string, target: HTMLElement): void {
       return
     case 'list-new':
       return newList()
-    case 'list-project-edit':
-      state.pickingListProject = state.prefs.lists.some((list) => list.id === value) ? value : null
-      return render(['header'])
-    case 'list-project-cancel':
-      state.pickingListProject = null
-      return render(['header'])
-    case 'list-project-pick':
-      return pickListProject(value)
     case 'list-delete':
       state.confirmList = value
       return render(['header'])
@@ -1107,19 +1115,19 @@ function onAct(act: string, target: HTMLElement): void {
     case 'filter-toggle':
       state.popover = state.popover === 'filter' ? null : 'filter'
       return render(['header', 'summary'])
-    case 'filter-project':
-      setPrefs({ hiddenProjects: toggled(state.prefs.hiddenProjects, value) })
+    case 'filter-bot':
+      setPrefs({ hiddenBots: toggled(state.prefs.hiddenBots, value) })
       return render(['header', 'summary', 'list'])
     case 'filter-priority':
       setPrefs({ hiddenPriorities: toggled(state.prefs.hiddenPriorities, value as Priority) })
       return render(['header', 'summary', 'list'])
     case 'filter-all':
-      setPrefs(value === 'projects' ? { hiddenProjects: [] } : { hiddenPriorities: [] })
+      setPrefs(value === 'bots' ? { hiddenBots: [] } : { hiddenPriorities: [] })
       return render(['header', 'summary', 'list'])
     case 'filter-none':
       setPrefs(
-        value === 'projects'
-          ? { hiddenProjects: filterProjects(listTodos(state)) }
+        value === 'bots'
+          ? { hiddenBots: filterBots(listTodos(state)) }
           : { hiddenPriorities: [...PRIORITIES] }
       )
       return render(['header', 'summary', 'list'])
@@ -1289,6 +1297,53 @@ function onAct(act: string, target: HTMLElement): void {
         void openBotItem(todo)
       }
       return
+    case 'open-bot-chat':
+      if (todo) {
+        void openBotChat(todo)
+      }
+      return
+    case 'send-toggle':
+      if (todo) {
+        const closing = state.row?.kind === 'send' && state.row.id === todo.id
+        state.row = closing
+          ? null
+          : { kind: 'send', id: todo.id, send: startSendBubble(todo, state.availableBots, state.prefs) }
+        state.popover = null
+        render(['header', 'summary', 'list'])
+        if (!closing) {
+          if (state.availableBots.length === 0) {
+            void loadAvailableBots(false)
+          }
+          document.querySelector<HTMLInputElement>(`[data-input="send-note"][data-id="${todo.id}"]`)?.focus()
+        }
+      }
+      return
+    case 'send-switch-bot':
+      if (todo && state.row?.kind === 'send' && state.row.id === todo.id) {
+        state.row = { ...state.row, send: { ...state.row.send, picking: true } }
+        render(['list'])
+        if (state.availableBots.length === 0) {
+          void loadAvailableBots(false)
+        }
+      }
+      return
+    case 'send-pick-bot':
+      if (todo && state.row?.kind === 'send' && state.row.id === todo.id) {
+        const choices = botChoicesWithCurrent(state.availableBots, state.row.send.bot ?? todo.bot)
+        const found = choices.find((b) => botOptionKey(b).toLowerCase() === value.toLowerCase())
+        if (found) {
+          setPrefs({ lastSendBot: botOptionKey(found) })
+          state.row = { ...state.row, send: { ...state.row.send, bot: found } }
+          render(['list'])
+          document.querySelector<HTMLInputElement>(`[data-input="send-note"][data-id="${todo.id}"]`)?.focus()
+        }
+      }
+      return
+    case 'send-submit':
+      if (todo) {
+        void submitSendToBot(todo.id)
+      }
+      return
     case 'edit':
       if (todo) {
         state.formBind = null
@@ -1312,13 +1367,8 @@ function onAct(act: string, target: HTMLElement): void {
         showToast('neutral', 'Deleted.', before)
       }
       return
-    case 'jump':
-      if (todo) {
-        jump(todo)
-      }
-      return
     case 'picker-toggle':
-      if ((value === 'project' || value === 'priority' || value === 'list') && (scope === 'add' || scope === 'edit')) {
+      if ((value === 'bot' || value === 'priority' || value === 'list') && (scope === 'add' || scope === 'edit')) {
         togglePicker(value, scope)
       }
       return
@@ -1326,22 +1376,12 @@ function onAct(act: string, target: HTMLElement): void {
       if (state.prefs.lists.some((list) => list.id === value)) {
         state.picker = null
         changeForm(scope, { list: value })
-        if (scope === 'add') {
-          const pickedList = state.prefs.lists.find((item) => item.id === value)
-          if (pickedList) {
-            const next = withListProject(state.draft, pickedList, projectChoices(state))
-            if (next !== state.draft) {
-              state.draft = next
-              saveDraftSoon()
-            }
-          }
-        }
         render(formRegion(scope))
         pickerElements(scope, 'list', true)[0]?.focus()
       }
       return
-    case 'pick-project':
-      return pickProject(scope, value)
+    case 'pick-bot':
+      return pickBot(scope, value)
     case 'pick-priority':
       if ((PRIORITIES as readonly string[]).includes(value)) {
         state.picker = null
@@ -1364,19 +1404,6 @@ function onAct(act: string, target: HTMLElement): void {
         render(['list'])
       }
       return
-    case 'color-pick':
-      if (todo) {
-        state.row = { kind: 'color', id: todo.id }
-        render(['list'])
-      }
-      return
-    case 'project-color':
-      if (todo?.project && isProjectColor(value)) {
-        setPrefs({ projectColors: { ...state.prefs.projectColors, [todo.project.toLowerCase()]: value } })
-        state.row = null
-        render()
-      }
-      return
     case 'copy-ref':
       if (value) {
         void copyText(value).then((copied) =>
@@ -1387,9 +1414,6 @@ function onAct(act: string, target: HTMLElement): void {
     case 'row-close':
       state.row = null
       return render(['list'])
-
-    case 'open-workspace':
-      return void openWorkspace(value)
 
     case 'box': {
       const index = Number(target.dataset.box)
@@ -1448,7 +1472,7 @@ document.addEventListener('dblclick', (event) => {
   if (!row || row.classList.contains('editing')) {
     return
   }
-  if (target.closest('button, a, input, select, textarea, label, .grip, .popover, .section, .bot-item-card')) {
+  if (target.closest('button, a, input, select, textarea, label, .grip, .popover, .section, .bot-item-card, .bot-chat-strip, .bot-chat-link, .send-bubble, .send-trigger')) {
     return
   }
   const todo = todoOf(row.dataset.id)
@@ -1500,8 +1524,18 @@ function onInput(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
     }
     case 'title':
       return fitTitle(field as HTMLInputElement)
-    case 'customProject':
-      return changeForm(scope, { customProject: field.value, picked: true })
+    case 'send-note':
+      if (state.row?.kind === 'send' && state.row.id === field.dataset.id) {
+        state.row = { ...state.row, send: { ...state.row.send, note: field.value } }
+      }
+      return
+    case 'send-open-after':
+      if (field instanceof HTMLInputElement && state.row?.kind === 'send' && state.row.id === field.dataset.id) {
+        const checked = field.checked
+        state.row = { ...state.row, send: { ...state.row.send, openAfterSend: checked } }
+        setPrefs({ sendOpenAfter: checked })
+      }
+      return
     case 'tags':
       return changeForm(scope, { tags: field.value })
     case 'due':
@@ -1520,7 +1554,7 @@ document.addEventListener('input', (event) => {
 
 document.addEventListener('change', (event) => {
   const field = event.target as HTMLElement
-  if (field instanceof HTMLSelectElement) {
+  if (field instanceof HTMLSelectElement || (field instanceof HTMLInputElement && field.type === 'checkbox')) {
     onInput(field)
   }
 })
@@ -1592,12 +1626,13 @@ document.addEventListener('keydown', (event) => {
     return
   }
   if (!(target instanceof HTMLTextAreaElement) || target.dataset.input !== 'text') {
-    if (
-      event.key === 'Enter' &&
-      target instanceof HTMLInputElement &&
-      (target.dataset.input === 'customProject' || target.dataset.input === 'tags')
-    ) {
-      submitForm(target.dataset.scope ?? '')
+    if (event.key === 'Enter' && !event.isComposing && target instanceof HTMLInputElement) {
+      if (target.dataset.input === 'send-note' && target.dataset.id) {
+        event.preventDefault()
+        void submitSendToBot(target.dataset.id)
+      } else if (target.dataset.input === 'tags') {
+        submitForm(target.dataset.scope ?? '')
+      }
     }
     return
   }
@@ -1696,9 +1731,7 @@ async function start(): Promise<void> {
   refState = parseRefState(refs)
   state.todos = parseTodos(todos)
   state.prefs = parsePrefs(prefs)
-  colorProjects()
   state.draft = parseDraft(draft)
-  applyListProject()
   render()
 
   orca.storage.onDidChange(({ key }) => {
@@ -1774,7 +1807,7 @@ async function start(): Promise<void> {
   }
 
   syncVisibility(true)
-  void loadProjects()
+  void loadAvailableBots(false)
   // Refresh Bot Items on panel open so bound cards and the picker are immediately fresh.
   void loadBotItems(true, false)
   document.addEventListener('visibilitychange', () => syncVisibility())
@@ -1804,8 +1837,6 @@ async function start(): Promise<void> {
     visibilityTracker.markHidden()
   })
 
-  orca.on('workspace.created', () => void loadProjects())
-  orca.on('workspace.removed', () => void loadProjects())
   setInterval(() => {
     if (state.row === null && state.popover === null) {
       render(['list'])

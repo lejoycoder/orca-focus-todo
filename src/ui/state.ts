@@ -1,23 +1,30 @@
 // What the panel knows and the pure rules over it: which tasks show, in what order, what a
-// form stands for, and how Bot Items are filtered and bound. No DOM and no Orca here, so every
-// rule is unit-tested in Node.
-import { parseProjectColors, type ProjectColors } from '../core/projectColors.ts'
+// form stands for, how Bots & Bot Items are filtered and bound, and Scheme B send bubble state.
+// No DOM and no Orca here, so every rule is unit-tested in Node.
 import { cleanTitle, DEFAULT_TITLE, MAX_TITLE_LENGTH, parseLists } from '../core/store.ts'
 import {
+  botsOf,
   cleanTags,
   daysBetween,
   listOf,
   needsYou,
+  parseBot,
   parseBotItem,
   priorityOf,
-  projectsOf,
   sortByPriority,
   tagsOf,
   withDone
 } from '../core/todos.ts'
-import { DEFAULT_LIST, PRIORITIES, type BotItemBinding, type Priority, type Todo, type TodoList } from '../core/types.ts'
-import type { OrcaProject, OrcaWorkspace, WorkspaceRef } from '../protocol.ts'
-import type { BotItemInfo, LocalBot } from '../worker/botItems.ts'
+import {
+  DEFAULT_LIST,
+  PRIORITIES,
+  type BotBinding,
+  type BotItemBinding,
+  type Priority,
+  type Todo,
+  type TodoList
+} from '../core/types.ts'
+import type { AvailableBot, BotItemInfo, LocalBot } from '../worker/botItems.ts'
 
 export { cleanTitle, DEFAULT_TITLE, MAX_TITLE_LENGTH, type TodoList }
 
@@ -36,8 +43,8 @@ export const SORT_LABELS: Record<Sort, string> = {
   oldest: 'Oldest'
 }
 
-/** The filter's name for tasks without a project. */
-export const NO_PROJECT = ''
+/** The filter's name for tasks without a bound Bot. */
+export const NO_BOT = ''
 
 /** The name of the view of every list's to-dos. It is not a list: nothing is stored in it. */
 export const ALL_LISTS_TITLE = '全部'
@@ -61,16 +68,18 @@ export interface Prefs {
   list: string
   view: View
   sort: Sort
-  /** Projects ticked off in the filter. Hidden ones are stored, so a new project shows by default. */
-  hiddenProjects: string[]
+  /** Bots ticked off in the filter. Hidden ones are stored, so a newly bound Bot shows by default. */
+  hiddenBots: string[]
   hiddenPriorities: Priority[]
   /** Tags to show: a to-do with any of them is listed. Empty means no tag filter. */
   tags: string[]
   due: DueFilter
-  /** Each project's color, given as it first gets to-dos (see core/projectColors.ts). */
-  projectColors: ProjectColors
   /** Category ids collapsed in the `全部` grouped overview. */
   collapsedLists: string[]
+  /** Scheme B send bubble preference: jump to the newly opened chat right after sending. */
+  sendOpenAfter: boolean
+  /** Option key (`name` or `server::name`) of the last Bot picked in the Scheme B send bubble. */
+  lastSendBot?: string
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -78,12 +87,12 @@ export const DEFAULT_PREFS: Prefs = {
   list: DEFAULT_LIST,
   view: 'open',
   sort: 'priority',
-  hiddenProjects: [],
+  hiddenBots: [],
   hiddenPriorities: [],
   tags: [],
   due: 'any',
-  projectColors: {},
-  collapsedLists: []
+  collapsedLists: [],
+  sendOpenAfter: true
 }
 
 function strings(value: unknown): string[] {
@@ -94,19 +103,21 @@ function strings(value: unknown): string[] {
 export function parsePrefs(stored: unknown): Prefs {
   const raw = (stored && typeof stored === 'object' ? stored : {}) as Record<string, unknown>
   const lists = parseLists(raw)
+  const lastSendBot = typeof raw.lastSendBot === 'string' && raw.lastSendBot.trim() ? raw.lastSendBot.trim() : undefined
   return {
     lists,
     list: lists.some((list) => list.id === raw.list) ? (raw.list as string) : lists[0].id,
     view: VIEWS.includes(raw.view as View) ? (raw.view as View) : DEFAULT_PREFS.view,
     sort: SORTS.includes(raw.sort as Sort) ? (raw.sort as Sort) : DEFAULT_PREFS.sort,
-    hiddenProjects: strings(raw.hiddenProjects),
+    hiddenBots: strings(raw.hiddenBots),
     hiddenPriorities: strings(raw.hiddenPriorities).filter((p): p is Priority =>
       (PRIORITIES as readonly string[]).includes(p)
     ),
     tags: strings(raw.tags),
     due: DUE_FILTERS.includes(raw.due as DueFilter) ? (raw.due as DueFilter) : DEFAULT_PREFS.due,
-    projectColors: parseProjectColors(raw.projectColors),
-    collapsedLists: strings(raw.collapsedLists)
+    collapsedLists: strings(raw.collapsedLists),
+    sendOpenAfter: typeof raw.sendOpenAfter === 'boolean' ? raw.sendOpenAfter : DEFAULT_PREFS.sendOpenAfter,
+    ...(lastSendBot ? { lastSendBot } : {})
   }
 }
 
@@ -123,37 +134,6 @@ export function renameList(prefs: Prefs, id: string, title: string): Prefs {
     ...prefs,
     lists: prefs.lists.map((list) => (list.id === id ? { ...list, title: cleanTitle(title, list.title) } : list))
   }
-}
-
-/** Sets the project new to-dos in a list start with: a name, NO_PROJECT for none, or null to guess. */
-export function setListProject(prefs: Prefs, id: string, project: string | null): Prefs {
-  return {
-    ...prefs,
-    lists: prefs.lists.map((list) => {
-      if (list.id !== id) {
-        return list
-      }
-      const { project: _project, ...rest } = list
-      return project === null ? rest : { ...rest, project: project.trim() }
-    })
-  }
-}
-
-function looseName(name: string): string {
-  return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
-}
-
-export function guessListProject(list: TodoList, choices: readonly string[]): string | undefined {
-  const exact = choices.find((name) => name.toLowerCase() === list.title.toLowerCase())
-  const loose = looseName(list.title)
-  return exact ?? (loose ? choices.find((name) => looseName(name) === loose) : undefined)
-}
-
-export function listProject(list: TodoList, choices: readonly string[]): string | undefined {
-  if (list.project !== undefined) {
-    return list.project || undefined
-  }
-  return guessListProject(list, choices)
 }
 
 export function removeList(prefs: Prefs, id: string): Prefs {
@@ -200,18 +180,88 @@ export function moveTodoToCategory(
   return setList(todos, id, targetListId)
 }
 
+// --- Bot helpers & Scheme B send bubble ----------------------------------------------------
+
+export function botOptionKey(bot: Pick<BotBinding, 'name' | 'server'>): string {
+  return bot.server ? `${bot.server}::${bot.name}` : bot.name
+}
+
+export function botDisplayLabel(bot: Pick<BotBinding, 'name' | 'server'>): string {
+  return bot.server ? `${bot.name} (${bot.server})` : bot.name
+}
+
+export function bindingFromAvailableBot(bot: AvailableBot): BotBinding {
+  return {
+    name: bot.name,
+    ...(bot.id ? { id: bot.id } : {}),
+    ...(bot.server ? { server: bot.server } : {})
+  }
+}
+
+export function botChoicesWithCurrent(
+  availableBots: readonly AvailableBot[],
+  current?: BotBinding
+): BotBinding[] {
+  const result = availableBots.map(bindingFromAvailableBot)
+  if (current) {
+    const key = botOptionKey(current).toLowerCase()
+    if (!result.some((b) => botOptionKey(b).toLowerCase() === key)) {
+      result.push(current)
+    }
+  }
+  return result
+}
+
+export interface SendState {
+  /** Selected target Bot (locked to todo.bot when bound, or preselected when unbound). */
+  bot?: BotBinding
+  /** Whether the Bot selector list is expanded (false when locked to bound todo.bot). */
+  picking: boolean
+  /** Optional single-line extra instructions. */
+  note: string
+  /** Whether to immediately open the new chat after sending. */
+  openAfterSend: boolean
+  /** Whether a send request is currently in flight. */
+  sending: boolean
+}
+
+export function startSendBubble(
+  todo: Todo,
+  availableBots: readonly AvailableBot[],
+  prefs: Pick<Prefs, 'sendOpenAfter' | 'lastSendBot'>
+): SendState {
+  if (todo.bot) {
+    return {
+      bot: todo.bot,
+      picking: false,
+      note: '',
+      openAfterSend: prefs.sendOpenAfter,
+      sending: false
+    }
+  }
+  const lastKey = prefs.lastSendBot?.trim().toLowerCase()
+  const matched = lastKey
+    ? availableBots.find(
+        (b) => botOptionKey(b).toLowerCase() === lastKey || b.name.toLowerCase() === lastKey
+      )
+    : undefined
+  const picked = matched ?? availableBots[0]
+  return {
+    ...(picked ? { bot: bindingFromAvailableBot(picked) } : {}),
+    picking: true,
+    note: '',
+    openAfterSend: prefs.sendOpenAfter,
+    sending: false
+  }
+}
+
 /** The fields of a task while it is being written or edited. */
 export interface TaskForm {
   /** The task being edited; absent while writing a new one. */
   id?: string
   text: string
-  /** A project name, or NO_PROJECT. Ignored while `custom` is on. */
-  project: string
-  /** Whether the project is a name typed by hand (`customProject`). */
-  custom: boolean
-  customProject: string
-  /** Whether the project was chosen by hand: then switching lists keeps it. */
-  picked: boolean
+  /** Optional target Bot bound at creation/edit time. */
+  bot?: BotBinding
   priority: Priority
   /** Tags as typed: separated by commas or spaces, with or without `#`. */
   tags: string
@@ -226,35 +276,21 @@ export interface TaskForm {
 
 export const EMPTY_FORM: TaskForm = {
   text: '',
-  project: NO_PROJECT,
-  custom: false,
-  customProject: '',
-  picked: false,
   priority: 'none',
   tags: '',
   due: '',
   preview: false
 }
 
-export function withListProject(form: TaskForm, list: TodoList, choices: readonly string[]): TaskForm {
-  const project = listProject(list, choices)
-  if (form.picked || project === undefined || (!form.custom && form.project === project)) {
-    return form
-  }
-  return { ...form, custom: false, project }
-}
-
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 
 export function parseDraft(stored: unknown): TaskForm {
   const raw = (stored && typeof stored === 'object' ? stored : {}) as Record<string, unknown>
+  const bot = parseBot(raw.bot)
   const botItem = parseBotItem(raw.botItem)
   return {
     text: typeof raw.text === 'string' ? raw.text : '',
-    project: typeof raw.project === 'string' ? raw.project : NO_PROJECT,
-    custom: raw.custom === true,
-    customProject: typeof raw.customProject === 'string' ? raw.customProject : '',
-    picked: raw.picked === true,
+    ...(bot ? { bot } : {}),
     priority: (PRIORITIES as readonly string[]).includes(raw.priority as string)
       ? (raw.priority as Priority)
       : 'none',
@@ -271,7 +307,7 @@ export function formOf(todo: Todo): TaskForm {
     ...EMPTY_FORM,
     id: todo.id,
     text: todo.text,
-    project: todo.project ?? NO_PROJECT,
+    ...(todo.bot ? { bot: todo.bot } : {}),
     priority: priorityOf(todo),
     tags: (todo.tags ?? []).join(', '),
     due: todo.due ?? '',
@@ -280,15 +316,15 @@ export function formOf(todo: Todo): TaskForm {
   }
 }
 
-type FormFields = Pick<Todo, 'text' | 'project' | 'priority' | 'tags' | 'due' | 'botItem'>
+type FormFields = Pick<Todo, 'text' | 'bot' | 'priority' | 'tags' | 'due' | 'botItem'>
 
 /** The stored fields a form stands for; absent ones are left out rather than stored empty. */
 export function fieldsOf(form: TaskForm): FormFields {
-  const project = (form.custom ? form.customProject : form.project).trim()
+  const bot = parseBot(form.bot)
   const tags = cleanTags(form.tags.split(/[\s,]+/))
   return {
     text: form.text.trim(),
-    ...(project ? { project } : {}),
+    ...(bot ? { bot } : {}),
     ...(form.priority !== 'none' ? { priority: form.priority } : {}),
     ...(tags.length > 0 ? { tags } : {}),
     ...(DAY.test(form.due) ? { due: form.due } : {}),
@@ -314,9 +350,10 @@ export const EMPTY_BIND: BindState = {
 
 /** What is open under one task. One task at a time, and one thing under it. */
 export type RowAction =
-  | { kind: 'menu' | 'delete' | 'jump' | 'move' | 'color' | 'card-color'; id: string }
+  | { kind: 'menu' | 'delete' | 'move' | 'card-color'; id: string }
   | { kind: 'edit'; id: string; form: TaskForm }
   | { kind: 'bind'; id: string; bind: BindState }
+  | { kind: 'send'; id: string; send: SendState }
 
 export interface Toast {
   tone: 'success' | 'danger' | 'neutral'
@@ -336,15 +373,15 @@ export interface UiState {
   renaming: boolean
   /** Setting: auto-tick a to-do when its bound Bot Item becomes Done. */
   autoTickOnItemDone: boolean
-  /** Local Orca bots and cached Bot Items for binding. */
+  /** Local Orca bots (for Bot Item binding/filtering). */
   bots: LocalBot[]
+  /** All available Orca bots (local + paired remote) for Bot binding & Scheme B send. */
+  availableBots: AvailableBot[]
   botItems: BotItemInfo[]
   botItemsLoaded: boolean
   botItemsLoading: boolean
   /** Whether the search box is showing; the header's search icon opens it. */
   searching: boolean
-  /** Local Orca projects. */
-  projects: OrcaProject[]
   /** The form for a new task, when the header's + opened it. */
   adding: boolean
   draft: TaskForm
@@ -353,14 +390,12 @@ export interface UiState {
   row: RowAction | null
   popover: 'filter' | 'sort' | 'view' | 'lists' | null
   /** The task form's picker that is open: its field, in the new-task form or the editor. */
-  picker: { field: 'project' | 'priority' | 'list'; scope: 'add' | 'edit' } | null
+  picker: { field: 'bot' | 'priority' | 'list'; scope: 'add' | 'edit' } | null
   confirmClear: boolean
   /** The list the list menu is asking about before deleting it. */
   confirmList: string | null
   /** Whether the list menu shows its export and import items. */
   listsMore: boolean
-  /** The list whose default project the list menu is showing the choice of. */
-  pickingListProject: string | null
   /** Long to-dos shown in full. */
   expanded: string[]
   toast: Toast | null
@@ -375,11 +410,11 @@ export function initialState(): UiState {
     renaming: false,
     autoTickOnItemDone: true,
     bots: [],
+    availableBots: [],
     botItems: [],
     botItemsLoaded: false,
     botItemsLoading: false,
     searching: false,
-    projects: [],
     adding: false,
     draft: EMPTY_FORM,
     formBind: null,
@@ -389,7 +424,6 @@ export function initialState(): UiState {
     confirmClear: false,
     confirmList: null,
     listsMore: false,
-    pickingListProject: null,
     expanded: [],
     toast: null
   }
@@ -481,7 +515,7 @@ export function addTodo(
   ]
 }
 
-/** Replaces what a form edits; a field the form leaves empty is removed. The rest of the task stays. */
+/** Replaces what a form edits; a field the form leaves empty is removed. Legacy `project` & `botChat` stay intact. */
 export function updateTodo(todos: readonly Todo[], id: string, form: TaskForm): Todo[] {
   const fields = fieldsOf(form)
   if (!fields.text) {
@@ -491,7 +525,7 @@ export function updateTodo(todos: readonly Todo[], id: string, form: TaskForm): 
     if (todo.id !== id) {
       return todo
     }
-    const { text: _text, project: _project, priority: _priority, tags: _tags, due: _due, botItem: _botItem, ...kept } = todo
+    const { text: _text, bot: _bot, priority: _priority, tags: _tags, due: _due, botItem: _botItem, ...kept } = todo
     if (form.list === undefined) {
       return { ...kept, ...fields }
     }
@@ -597,23 +631,17 @@ export function progressOf(todos: readonly Todo[]): Progress {
   return progress
 }
 
-export function projectChoices(state: Pick<UiState, 'todos' | 'projects'>): string[] {
-  return [...new Set([...state.projects.map((project) => project.name), ...projectsOf(state.todos)])].sort(
-    (a, b) => a.localeCompare(b)
-  )
-}
-
-export function filterProjects(todos: readonly Todo[]): string[] {
-  const names = projectsOf(todos)
-  return todos.some((todo) => !todo.project) ? [...names, NO_PROJECT] : names
+export function filterBots(todos: readonly Todo[]): string[] {
+  const names = botsOf(todos)
+  return todos.some((todo) => !todo.bot?.name) ? [...names, NO_BOT] : names
 }
 
 export function isFiltered(state: Shown): boolean {
   const todos = listTodos(state)
-  const projects = filterProjects(todos)
+  const bots = filterBots(todos)
   const tags = tagsOf(todos).map((tag) => tag.toLowerCase())
   return (
-    state.prefs.hiddenProjects.some((name) => projects.includes(name)) ||
+    state.prefs.hiddenBots.some((name) => bots.includes(name)) ||
     state.prefs.hiddenPriorities.length > 0 ||
     state.prefs.tags.some((tag) => tags.includes(tag.toLowerCase())) ||
     state.prefs.due !== 'any'
@@ -635,11 +663,16 @@ function matchesSearch(todo: Todo, query: string): boolean {
       (item.title ?? '').toLowerCase().includes(needle) ||
       (item.summary ?? '').toLowerCase().includes(needle)
     : false
+  const botMatches =
+    (todo.bot?.name ?? '').toLowerCase().includes(needle) ||
+    (todo.bot?.server ?? '').toLowerCase().includes(needle) ||
+    (todo.botChat?.botName ?? '').toLowerCase().includes(needle) ||
+    (todo.botChat?.title ?? '').toLowerCase().includes(needle)
   return (
     todo.text.toLowerCase().includes(needle) ||
     (todo.ref ?? '').toLowerCase() === needle ||
-    (todo.project ?? '').toLowerCase().includes(needle) ||
     (todo.tags ?? []).some((tag) => tag.toLowerCase().includes(needle)) ||
+    botMatches ||
     itemMatches
   )
 }
@@ -693,7 +726,7 @@ export function visibleTodos(state: Shown & Pick<UiState, 'search'>, today: stri
   const wanted = tags.filter((tag) => known.includes(tag))
   const kept = inView(state).filter(
     (todo) =>
-      !prefs.hiddenProjects.includes(todo.project ?? NO_PROJECT) &&
+      !prefs.hiddenBots.includes(todo.bot?.name ?? NO_BOT) &&
       !prefs.hiddenPriorities.includes(priorityOf(todo)) &&
       (wanted.length === 0 || (todo.tags ?? []).some((tag) => wanted.includes(tag.toLowerCase()))) &&
       matchesDue(todo, prefs.due, today) &&
@@ -775,20 +808,4 @@ export function nudgeTodo(
 
 export function toggled<T>(hidden: readonly T[], value: T): T[] {
   return hidden.includes(value) ? hidden.filter((item) => item !== value) : [...hidden, value]
-}
-
-// --- local workspaces ----------------------------------------------------------------------
-
-export function workspaceRef(workspace: OrcaWorkspace): WorkspaceRef {
-  return { workspaceId: workspace.id }
-}
-
-export function workspaceLabel(workspace: OrcaWorkspace): string {
-  return workspace.branch && workspace.branch !== workspace.name
-    ? `${workspace.name} (${workspace.branch})`
-    : workspace.name
-}
-
-export function findWorkspace(projects: readonly OrcaProject[], id: string): OrcaWorkspace | undefined {
-  return projects.flatMap((project) => project.workspaces).find((w) => w.id === id)
 }
