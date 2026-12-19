@@ -1,12 +1,10 @@
 // The view is pure: each region is a string, checked here without a browser.
 import { assert, test } from 'orca/testing'
 import { matchSlash } from '../core/slash.ts'
-import { dayOf } from '../core/todos.ts'
-import { addDays } from '../core/transfer.ts'
 import type { Todo } from '../core/types.ts'
 import type { AvailableBot } from '../worker/botItems.ts'
 import { DEFAULT_PREFS, EMPTY_FORM, formOf, initialState, startSendBubble, type UiState } from './state.ts'
-import { ageOf, composer, filterPopover, header, isLong, list, listsPopover, slashMenu, summary, toast } from './view.ts'
+import { ageOf, composer, filterPopover, header, isLong, list, listsPopover, slashMenu, toast } from './view.ts'
 
 const NOW = 10 * 24 * 60 * 60_000
 const minutes = (n: number) => NOW - n * 60_000
@@ -42,21 +40,59 @@ test('ages are short', () => {
   assert.equal(ageOf(minutes(3000), NOW), '2d ago')
 })
 
-test('the header shows Focus Todo, refresh button, counts, and lights the filter when active', () => {
+test('the slim 2-layer header shows Focus Todo brand, toolbar, conditional Needs you pill, and omits progress bar, duplicate dropdown, and open subtitle', () => {
   const plain = header(stateOf(), NOW)
-  assert.ok(plain.includes('3 open · 1 urgent'))
-  assert.ok(plain.includes('<span class="truncate">Focus Todo</span>'))
-  assert.ok(plain.includes('data-act="bot-refresh"'))
+  assert.ok(plain.includes('<span class="brand-title">Focus Todo</span>'))
+  // No old duplicate left title dropdown, no N open subtitle, no Layer 3 progress bar.
+  assert.ok(!plain.includes('class="title"'))
+  assert.ok(!plain.includes('class="subtitle"'))
+  assert.ok(!plain.includes('3 open'))
+  assert.ok(!plain.includes('1 urgent'))
+  assert.ok(!plain.includes('list-progress'))
+  assert.ok(!plain.includes('progress-track'))
+  assert.ok(!plain.includes('done ·'))
+  // No Needs you pill when none exist in current view.
+  assert.ok(!plain.includes('等你拍板'))
+  assert.ok(!plain.includes('data-act="jump-needs-you"'))
+  // Right-side toolbar order: sort -> search -> filter -> refresh -> + 新建.
+  const sortIdx = plain.indexOf('data-act="sort-toggle"')
+  const searchIdx = plain.indexOf('data-act="search-toggle"')
+  const filterIdx = plain.indexOf('data-act="filter-toggle"')
+  const refreshIdx = plain.indexOf('data-act="bot-refresh"')
+  const addIdx = plain.indexOf('data-act="add-toggle"')
+  assert.ok(sortIdx > 0 && searchIdx > sortIdx && filterIdx > searchIdx && refreshIdx > filterIdx && addIdx > refreshIdx)
   assert.ok(plain.includes('aria-label="New to-do"'))
-  assert.ok(plain.includes('data-act="search-toggle"'))
+  assert.ok(plain.includes('新建'))
   assert.ok(!plain.includes('data-on="true"'))
 
+  // Active filter lights the filter dot; sort popover opens inside header.
   const filtered = header(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenBots: ['小星'] }, popover: 'filter', adding: true }), NOW)
   assert.ok(filtered.includes('data-on="true"'))
   assert.ok(filtered.includes('class="popover filter-popover"'))
 
-  const late: Todo[] = [...seed, { id: 'o', text: 'Late', done: false, createdAt: NOW, due: addDays(dayOf(NOW), -3) }]
-  assert.ok(header(stateOf({ todos: late }), NOW).includes('<span class="overdue">1 overdue</span>'))
+  // Conditional amber Needs you pill appears only when current view has Needs you open todos.
+  const withNeedsYou: Todo[] = [
+    ...seed,
+    {
+      id: 'ny1',
+      text: 'Approve PR #7',
+      done: false,
+      createdAt: NOW,
+      botItem: { botName: 'CEO', itemNumber: 300, status: 'needs_you', title: 'Header slimming' }
+    }
+  ]
+  const alerted = header(stateOf({ todos: withNeedsYou }), NOW)
+  assert.ok(alerted.includes('data-act="jump-needs-you"'))
+  assert.ok(alerted.includes('1 等你拍板'))
+  // When filtered out or in another category with no Needs you, the pill disappears.
+  const otherCat = header(
+    stateOf({
+      todos: withNeedsYou,
+      prefs: { ...DEFAULT_PREFS, lists: [...DEFAULT_PREFS.lists, { id: 'life', title: '生活' }], list: 'life' }
+    }),
+    NOW
+  )
+  assert.ok(!otherCat.includes('等你拍板'))
 })
 
 test('the list menu has no agent skill, inbox, or Obsidian vault controls, and offers auto-tick toggle', () => {
@@ -125,8 +161,8 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summ
   ]
 
   const html = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, view: 'all' } }), NOW)
-  // Needs you pinned under Needs you group heading.
-  assert.ok(html.startsWith('<ul class="rows"><li class="group-label" role="presentation">Needs you<span class="count">1</span></li>'))
+  // Needs you pinned under Needs you group heading with jump anchor.
+  assert.ok(html.startsWith('<ul class="rows"><li class="group-label group-needs-you" data-section="needs-you" role="presentation">Needs you<span class="count">1</span></li>'))
   assert.ok(html.indexOf('data-id="n1"') < html.indexOf('Everything else'))
   // Status badge, Bot #num, and title are unified inside one open-item button; unbind-item stays a sibling button.
   const openBtnMatch = html.match(/<div class="bot-item-line">\s*(<button\b[^>]*data-act="open-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*(<button\b[^>]*data-act="unbind-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*<\/div>/)
@@ -387,17 +423,139 @@ test('the composer and editor support binding a Bot Item and retain all core fie
   assert.ok(editing.includes('data-act="form-bind-toggle" data-scope="edit"'))
 })
 
-test('core UI regions (filter by Bot, summary, progress, folding, slash, toast) stay intact', () => {
+test('core UI regions (filter by Bot, folding, slash, toast) stay intact and Open N header is removed', () => {
   const filterHtml = filterPopover(stateOf({ prefs: { ...DEFAULT_PREFS, hiddenBots: ['小星'], hiddenPriorities: ['low'] } }))
   assert.equal(count(filterHtml, 'data-act="filter-bot"'), 3)
   assert.ok(filterHtml.includes('未绑定 Bot'))
   assert.ok(!filterHtml.includes('data-act="filter-project"'))
   assert.equal(count(filterHtml, 'data-act="filter-priority"'), 5)
-  assert.ok(summary(stateOf({ popover: 'view' }), NOW).includes('class="popover view-popover"'))
   assert.equal(isLong('short'), false)
   assert.equal(isLong('x'.repeat(600)), true)
   assert.equal(count(slashMenu(matchSlash('list'), 1), 'class="menu-item slash-item"'), 3)
   assert.ok(toast(stateOf({ toast: { tone: 'neutral', text: 'Deleted.', undo: [] } })).includes('data-act="undo">Undo</button>'))
+})
+
+test('list omits redundant Open N header, renders collapsible Done section at bottom, and hides card TODO-N ref badges', () => {
+  const todos: Todo[] = [
+    { id: 'r1', ref: 'TODO-12', text: 'Active task', done: false, createdAt: NOW },
+    { id: 'r2', ref: 'ZLM-1', text: 'Completed task', done: true, doneAt: NOW, createdAt: NOW }
+  ]
+
+  // Collapsed Done section by default: open rows directly under list, no Open N heading, Done header collapsed at bottom.
+  const collapsed = list(stateOf({ todos, doneExpanded: false }), NOW)
+  assert.ok(!collapsed.includes('data-act="view-toggle"'))
+  assert.ok(!collapsed.includes('Open<span class="count">'))
+  assert.ok(collapsed.includes('data-id="r1"'))
+  assert.ok(collapsed.includes('data-act="done-toggle" aria-expanded="false"'))
+  assert.ok(collapsed.includes('已完成'))
+  assert.ok(!collapsed.includes('data-id="r2"'))
+  // Card metadata never renders TODO-N / ZLM-1 ref copy badges.
+  assert.ok(!collapsed.includes('TODO-12'))
+  assert.ok(!collapsed.includes('data-act="copy-ref"'))
+  assert.ok(!collapsed.includes('meta-item ref'))
+
+  // Expanded Done section shows completed rows + Archive done / Clear done actions, still without ref badges.
+  const expanded = list(stateOf({ todos, doneExpanded: true }), NOW)
+  assert.ok(expanded.includes('data-act="done-toggle" aria-expanded="true"'))
+  assert.ok(expanded.includes('data-id="r2"'))
+  assert.ok(expanded.includes('data-act="archive-done"'))
+  assert.ok(expanded.includes('data-act="clear-ask"'))
+  assert.ok(!expanded.includes('ZLM-1'))
+  assert.ok(!expanded.includes('data-act="copy-ref"'))
+
+  // Searching a completed task (e.g. by ref 'ZLM-1') while Done is collapsed auto-expands Done and skips the misleading All done empty state.
+  const searchedDone = list(stateOf({ todos, doneExpanded: false, search: 'ZLM-1' }), NOW)
+  assert.ok(searchedDone.includes('data-act="done-toggle" aria-expanded="true"'))
+  assert.ok(searchedDone.includes('data-id="r2"'))
+  assert.ok(!searchedDone.includes('All done'))
+})
+
+test('top-bar sort menu shows active sort tooltip and checked radio options', () => {
+  const closed = header(stateOf({ prefs: { ...DEFAULT_PREFS, sort: 'due' } }), NOW)
+  assert.ok(closed.includes('data-act="sort-toggle"'))
+  assert.ok(closed.includes('title="Sort: Due date"'))
+  assert.ok(!closed.includes('class="popover sort-popover"'))
+
+  const opened = header(stateOf({ prefs: { ...DEFAULT_PREFS, sort: 'due' }, popover: 'sort' }), NOW)
+  assert.ok(opened.includes('class="popover sort-popover"'))
+  assert.ok(opened.includes('data-act="sort" data-value="due"'))
+  assert.ok(opened.includes('role="menuitemradio" aria-checked="true" data-act="sort" data-value="due"'))
+  assert.ok(opened.includes('role="menuitemradio" aria-checked="false" data-act="sort" data-value="manual"'))
+  assert.ok(opened.includes('role="menuitemradio" aria-checked="false" data-act="sort" data-value="priority"'))
+})
+
+test('selected category pill exposes management menu; 全部 exposes global-only menu (Archived, Export/Import, Auto-tick) without rename/delete', () => {
+  const prefs = {
+    ...DEFAULT_PREFS,
+    lists: [
+      { id: 'default', title: '默认' },
+      { id: 'work', title: '工作' },
+      { id: 'life', title: '生活' }
+    ],
+    list: 'work'
+  }
+  const todos: Todo[] = [
+    { id: 'a', text: 'Default open', done: false, createdAt: NOW },
+    { id: 'b', text: 'Work open 1', done: false, createdAt: NOW, list: 'work' },
+    { id: 'c', text: 'Work open 2', done: false, createdAt: NOW, list: 'work' },
+    { id: 'd', text: 'Work done', done: true, createdAt: NOW, list: 'work' },
+    { id: 'arch1', text: 'Default archived', done: true, archivedAt: NOW, createdAt: NOW },
+    { id: 'arch2', text: 'Work archived', done: true, archivedAt: NOW, createdAt: NOW, list: 'work' }
+  ]
+
+  // Active non-全部 category pill ('work') has a manage trigger (data-act="lists-toggle");
+  // unselected pills ('default', 'life') are direct list-pick buttons without manage triggers.
+  const workHeader = header(stateOf({ todos, prefs, allLists: false }), NOW)
+  assert.equal(count(workHeader, 'data-act="lists-toggle"'), 1)
+  assert.ok(workHeader.includes('class="cat-pill active has-manage" data-drop-list="work"'))
+  assert.ok(workHeader.includes('<button class="cat-pill" type="button" role="tab" aria-selected="false" data-act="list-pick" data-value="default" data-drop-list="default">'))
+  assert.ok(workHeader.includes('<button class="cat-pill" type="button" role="tab" aria-selected="false" data-act="list-pick" data-value="life" data-drop-list="life">'))
+
+  // Opening management menu on non-default category shows Rename, Delete, Archived (category count), Export/Import, and Auto-tick.
+  const workMenu = header(stateOf({ todos, prefs, allLists: false, popover: 'lists', listsMore: true }), NOW)
+  assert.ok(workMenu.includes('class="popover lists-popover"'))
+  assert.ok(workMenu.includes('data-act="list-rename" data-value="work"'))
+  assert.ok(workMenu.includes('data-act="list-delete" data-value="work"'))
+  assert.ok(workMenu.includes('data-act="tab" data-value="archived"'))
+  assert.ok(workMenu.includes('>Archived</span><span class="count">1</span>'))
+  assert.ok(workMenu.includes('data-act="export-markdown"'))
+  assert.ok(workMenu.includes('data-act="export-json"'))
+  assert.ok(workMenu.includes('data-act="import"'))
+  assert.ok(workMenu.includes('data-act="auto-tick-toggle"'))
+  // Compact management menu does not duplicate the full list-switching list.
+  assert.ok(!workMenu.includes('class="list-row"'))
+
+  // Default category management menu allows Rename but never Delete.
+  const defaultMenu = header(stateOf({ todos, prefs: { ...prefs, list: 'default' }, allLists: false, popover: 'lists' }), NOW)
+  assert.ok(defaultMenu.includes('data-act="list-rename" data-value="default"'))
+  assert.ok(!defaultMenu.includes('data-act="list-delete"'))
+
+  // Active 全部 pill renders its own ▾ trigger (data-act="lists-toggle") and opens a global-only menu:
+  // Archived (cross-category count), Export and import (JSON backup + import, no single-list Markdown), Auto-tick,
+  // and NEVER Rename category or Delete category.
+  const allHeader = header(stateOf({ todos, prefs, allLists: true, popover: 'lists', listsMore: true }), NOW)
+  assert.equal(count(allHeader, 'data-act="lists-toggle"'), 1)
+  assert.ok(allHeader.includes('class="cat-pill active has-manage"><button class="cat-pill-main" type="button" role="tab" aria-selected="true" data-act="list-all"'))
+  assert.ok(allHeader.includes('class="popover lists-popover"'))
+  assert.ok(allHeader.includes('data-act="tab" data-value="archived"'))
+  assert.ok(allHeader.includes('>Archived</span><span class="count">2</span>'))
+  assert.ok(allHeader.includes('data-act="lists-more"'))
+  assert.ok(allHeader.includes('data-act="export-json"'))
+  assert.ok(allHeader.includes('data-act="import"'))
+  assert.ok(!allHeader.includes('data-act="export-markdown"'))
+  assert.ok(allHeader.includes('data-act="auto-tick-toggle"'))
+  assert.ok(!allHeader.includes('data-act="list-delete"'))
+  assert.ok(!allHeader.includes('data-act="list-rename"'))
+
+  // Archived view under 全部 shows cross-category archived tasks.
+  const allArchived = list(stateOf({ todos, prefs: { ...prefs, view: 'archived' }, allLists: true }), NOW)
+  assert.ok(allArchived.includes('data-id="arch1"'))
+  assert.ok(allArchived.includes('data-id="arch2"'))
+
+  // Inline renaming renders the title input right inside the category bar.
+  const renamingHeader = header(stateOf({ todos, prefs, allLists: false, renaming: true }), NOW)
+  assert.ok(renamingHeader.includes('class="cat-rename-input" data-input="title"'))
+  assert.ok(renamingHeader.includes('value="工作"'))
 })
 
 test('top category pill bar renders 全部 + category pills with open counts, drop targets, and quick add', () => {
@@ -422,7 +580,8 @@ test('top category pill bar renders 全部 + category pills with open counts, dr
   assert.ok(html.includes('>全部<span class="pill-count">3</span>'))
   assert.ok(html.includes('data-act="list-pick" data-value="default" data-drop-list="default"'))
   assert.ok(html.includes('<span class="truncate">默认</span><span class="pill-count">1</span>'))
-  assert.ok(html.includes('data-act="list-pick" data-value="work" data-drop-list="work"'))
+  assert.ok(html.includes('data-drop-list="work"'))
+  assert.ok(html.includes('data-act="list-pick" data-value="work"'))
   assert.ok(html.includes('<span class="truncate">工作</span><span class="pill-count">2</span>'))
   assert.ok(html.includes('data-act="list-pick" data-value="life" data-drop-list="life"'))
   assert.ok(html.includes('<span class="truncate">生活</span><span class="pill-count">0</span>'))
@@ -440,7 +599,7 @@ test('top category pill bar renders 全部 + category pills with open counts, dr
   assert.ok(editHtml.includes('data-act="picker-toggle" data-value="list" data-scope="edit"'))
 })
 
-test('全部 view renders Needs you pinned above collapsible category groups', () => {
+test('全部 view renders Needs you pinned above collapsible category groups without duplicate group counts or clickable card list-pick chips', () => {
   const prefs = {
     ...DEFAULT_PREFS,
     lists: [
@@ -462,14 +621,18 @@ test('全部 view renders Needs you pinned above collapsible category groups', (
       list: 'work',
       botItem: { botName: 'CEO', itemNumber: 280, status: 'needs_you', title: 'Approve PR' }
     },
-    { id: 'l1', text: 'Life task', done: false, createdAt: NOW, list: 'life' }
+    { id: 'l1', text: 'Life task', done: false, createdAt: NOW, list: 'life' },
+    { id: 'done1', text: 'Finished life task', done: true, doneAt: NOW, createdAt: NOW, list: 'life' }
   ]
-  const html = list(stateOf({ todos, prefs, allLists: true }), NOW)
+  const html = list(stateOf({ todos, prefs, allLists: true, doneExpanded: true }), NOW)
   // Needs you pinned above all category groups even though 'work' is collapsed.
   assert.ok(html.includes('Needs you<span class="count">1</span>'))
   assert.ok(html.includes('data-id="n1"'))
   assert.ok(html.indexOf('data-id="n1"') < html.indexOf('data-act="group-toggle"'))
-  // Category group headers with collapse toggle and counts.
+  // Category group headers render collapse toggle + title, with NO duplicate count badge.
+  const groupHeaders = [...html.matchAll(/<li class="cat-group-head[^"]*"[^>]*>[\s\S]*?<\/li>/g)].map((m) => m[0])
+  assert.equal(groupHeaders.length, 3)
+  assert.ok(groupHeaders.every((gh) => !gh.includes('class="count"')))
   assert.ok(html.includes('data-act="group-toggle" data-value="default" aria-expanded="true"'))
   assert.ok(html.includes('data-act="group-toggle" data-value="work" aria-expanded="false"'))
   assert.ok(html.includes('data-act="group-toggle" data-value="life" aria-expanded="true"'))
@@ -477,4 +640,11 @@ test('全部 view renders Needs you pinned above collapsible category groups', (
   assert.ok(html.includes('data-id="d1"'))
   assert.ok(html.includes('data-id="l1"'))
   assert.ok(!html.includes('data-id="w1"'))
+  // Pinned Needs you card and expanded Done card show read-only category spans (no clickable list-pick).
+  assert.ok(html.includes('<span class="meta-item list-chip" title="工作">'))
+  assert.ok(html.includes('<span class="meta-item list-chip" title="生活">'))
+  assert.ok(!html.includes('data-act="list-pick"'))
+  // Bottom Done section keeps its own done count.
+  assert.ok(html.includes('<span class="cat-group-title">已完成</span>'))
+  assert.ok(html.includes('data-id="done1"'))
 })

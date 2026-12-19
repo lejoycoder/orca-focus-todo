@@ -24,6 +24,7 @@ import {
   filterBots,
   formOf,
   initialState,
+  isDoneExpanded,
   listTodos,
   moveTodo,
   moveTodoToCategory,
@@ -42,6 +43,8 @@ import {
   toggled,
   unbindTodoItem,
   updateTodo,
+  visibleDoneTodos,
+  visibleOpenTodos,
   visibleTodos,
   type DueFilter,
   type Prefs,
@@ -50,6 +53,7 @@ import {
   type UiState,
   type View
 } from './state.ts'
+import { restoreCategoryBarScroll } from './categoryScroll.ts'
 import { createVisibilityTracker, hasPanelLayoutSize, type PanelVisibilitySignals } from './visibility.ts'
 import {
   BOT_PREFIX,
@@ -58,7 +62,6 @@ import {
   list,
   NO_BOT_CHOICE,
   slashMenu,
-  summary,
   toast
 } from './view.ts'
 
@@ -68,8 +71,8 @@ const TOAST_MS = 3500
 const UNDO_MS = 9000
 const AGE_REFRESH_MS = 60_000
 
-type Region = 'header' | 'composer' | 'summary' | 'list' | 'toast'
-const ALL_REGIONS: readonly Region[] = ['header', 'composer', 'summary', 'list', 'toast']
+type Region = 'header' | 'composer' | 'list' | 'toast'
+const ALL_REGIONS: readonly Region[] = ['header', 'composer', 'list', 'toast']
 
 const state: UiState = initialState()
 
@@ -91,6 +94,9 @@ function render(regions: readonly Region[] = ALL_REGIONS): void {
     focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement
       ? [focused.selectionStart, focused.selectionEnd]
       : null
+  const prevCategoryScrollLeft = regions.includes('header')
+    ? (document.querySelector<HTMLElement>('.category-bar')?.scrollLeft ?? 0)
+    : null
 
   closeMenu()
   const now = Date.now()
@@ -100,11 +106,15 @@ function render(regions: readonly Region[] = ALL_REGIONS): void {
         ? header(state, now)
         : name === 'composer'
           ? composer(state)
-          : name === 'summary'
-            ? summary(state, now)
-            : name === 'list'
-              ? list(state, now)
-              : toast(state)
+          : name === 'list'
+            ? list(state, now)
+            : toast(state)
+  }
+  if (prevCategoryScrollLeft !== null) {
+    const bar = document.querySelector<HTMLElement>('.category-bar')
+    if (bar) {
+      restoreCategoryBarScroll(bar, prevCategoryScrollLeft)
+    }
   }
   document.querySelectorAll<HTMLTextAreaElement>('textarea.textarea').forEach(grow)
 
@@ -258,7 +268,10 @@ function today(): string {
 }
 
 function shownTodos(): Todo[] {
-  return visibleTodos(state, today())
+  if (state.prefs.view === 'archived') {
+    return visibleTodos(state, today())
+  }
+  return [...visibleOpenTodos(state, today()), ...visibleDoneTodos(state, today())]
 }
 
 function save(key: string, value: unknown): void {
@@ -419,7 +432,7 @@ async function loadBotItems(refresh = false, announce = false): Promise<void> {
     state.botItems = outcome.items
     state.botItemsLoaded = true
     await readTodos()
-    render(['header', 'composer', 'summary', 'list'])
+    render(['header', 'composer', 'list'])
     if (announce) {
       showToast('neutral', `Synced ${outcome.items.length} items from ${outcome.bots.length} local ${outcome.bots.length === 1 ? 'bot' : 'bots'}.`)
     }
@@ -656,7 +669,7 @@ function reorder(next: Todo[]): void {
     setTodos(next)
     setPrefs({ sort: 'manual' })
   }
-  render(['summary', 'list'])
+  render(['header', 'list'])
 }
 
 function gripOf(id: string): HTMLElement | undefined {
@@ -803,7 +816,7 @@ function fitTitle(input: HTMLInputElement): void {
 function startRename(): void {
   state.renaming = true
   state.popover = null
-  render(['header', 'summary'])
+  render(['header'])
   const input = document.querySelector<HTMLInputElement>('[data-input="title"]')
   if (input) {
     fitTitle(input)
@@ -852,7 +865,7 @@ function newList(): void {
   state.allLists = false
   state.row = null
   startRename()
-  render(['summary', 'list'])
+  render(['list'])
   const input = document.querySelector<HTMLInputElement>('[data-input="title"]')
   input?.focus()
   input?.select()
@@ -931,23 +944,6 @@ document.getElementById('import-file')?.addEventListener('change', (event) => {
   }
 })
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.style.position = 'fixed'
-    area.style.opacity = '0'
-    document.body.append(area)
-    area.select()
-    const copied = document.execCommand('copy')
-    area.remove()
-    return copied
-  }
-}
-
 function openComposer(): void {
   state.adding = true
   state.popover = null
@@ -972,7 +968,7 @@ function setSearching(on: boolean): void {
     input.value = ''
   }
   ;(document.getElementById('toolbar') as HTMLElement).hidden = !on
-  render(['header', 'summary', 'list'])
+  render(['header', 'list'])
   if (on) {
     input.focus()
   }
@@ -996,13 +992,16 @@ function onAct(act: string, target: HTMLElement): void {
       state.formBind = null
       state.popover = null
       return render(['header', 'composer'])
-    case 'title-edit':
-      return startRename()
+    case 'jump-needs-you': {
+      const section = document.querySelector<HTMLElement>('[data-section="needs-you"]')
+      section?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
     case 'lists-toggle':
       state.popover = state.popover === 'lists' ? null : 'lists'
       state.confirmList = null
       state.listsMore = false
-      return render(['header', 'summary'])
+      return render(['header'])
     case 'lists-more':
       state.listsMore = !state.listsMore
       return render(['header'])
@@ -1106,74 +1105,78 @@ function onAct(act: string, target: HTMLElement): void {
       state.row = null
       state.confirmClear = false
       state.popover = null
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
 
-    case 'view-toggle':
-      state.popover = state.popover === 'view' ? null : 'view'
-      return render(['header', 'summary'])
+    case 'done-toggle': {
+      const currentlyOpen = isDoneExpanded(state)
+      state.doneExpanded = !currentlyOpen
+      if (currentlyOpen) {
+        state.confirmClear = false
+        if (state.prefs.view === 'all' || state.prefs.view === 'done') {
+          setPrefs({ view: 'open' })
+        }
+      }
+      return render(['list'])
+    }
 
     case 'filter-toggle':
       state.popover = state.popover === 'filter' ? null : 'filter'
-      return render(['header', 'summary'])
+      return render(['header'])
     case 'filter-bot':
       setPrefs({ hiddenBots: toggled(state.prefs.hiddenBots, value) })
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
     case 'filter-priority':
       setPrefs({ hiddenPriorities: toggled(state.prefs.hiddenPriorities, value as Priority) })
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
     case 'filter-all':
       setPrefs(value === 'bots' ? { hiddenBots: [] } : { hiddenPriorities: [] })
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
     case 'filter-none':
       setPrefs(
         value === 'bots'
           ? { hiddenBots: filterBots(listTodos(state)) }
           : { hiddenPriorities: [...PRIORITIES] }
       )
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
 
     case 'filter-tag':
       setPrefs({ tags: toggled(state.prefs.tags, value) })
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
     case 'filter-tags-clear':
       setPrefs({ tags: [] })
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
     case 'filter-due':
       setPrefs({ due: value as DueFilter })
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
     case 'tag':
       setPrefs({ tags: state.prefs.tags.length === 1 && state.prefs.tags[0] === value ? [] : [value] })
-      return render(['header', 'summary', 'list'])
+      return render(['header', 'list'])
 
     case 'sort-toggle':
       state.popover = state.popover === 'sort' ? null : 'sort'
-      return render(['header', 'summary'])
+      return render(['header'])
     case 'sort':
       setPrefs({ sort: value as Sort })
       state.popover = null
-      return render(['summary', 'list'])
+      return render(['header', 'list'])
 
     case 'clear-ask':
       state.confirmClear = true
-      return render(['summary'])
+      return render(['list'])
     case 'clear-no':
       state.confirmClear = false
-      return render(['summary'])
+      return render(['list'])
     case 'clear-yes': {
       state.confirmClear = false
       const before = state.todos
-      const ids = shownTodos()
-        .filter((item) => item.done)
-        .map((item) => item.id)
+      const ids = visibleDoneTodos(state, today()).map((item) => item.id)
       setTodos(removeTodos(before, ids))
       render()
       return showToast('neutral', `Deleted ${ids.length} done ${ids.length === 1 ? 'to-do' : 'to-dos'}.`, before)
     }
     case 'archive-done': {
       const before = state.todos
-      const ids = shownTodos()
-        .filter((item) => item.done)
-        .map((item) => item.id)
+      const ids = visibleDoneTodos(state, today()).map((item) => item.id)
       setTodos(setArchived(before, ids, Date.now()))
       render()
       return showToast('neutral', `Archived ${ids.length} done ${ids.length === 1 ? 'to-do' : 'to-dos'}.`, before)
@@ -1242,7 +1245,7 @@ function onAct(act: string, target: HTMLElement): void {
       if (todo) {
         state.row = state.row?.kind === 'menu' && state.row.id === todo.id ? null : { kind: 'menu', id: todo.id }
         state.popover = null
-        render(['header', 'summary', 'list'])
+        render(['header', 'list'])
       }
       return
     case 'bind':
@@ -1250,7 +1253,7 @@ function onAct(act: string, target: HTMLElement): void {
         const closing = state.row?.kind === 'bind' && state.row.id === todo.id
         state.row = closing ? null : { kind: 'bind', id: todo.id, bind: { ...EMPTY_BIND } }
         state.popover = null
-        render(['header', 'summary', 'list'])
+        render(['header', 'list'])
         if (!closing) {
           if (!state.botItemsLoaded) {
             void loadBotItems(false, false)
@@ -1309,7 +1312,7 @@ function onAct(act: string, target: HTMLElement): void {
           ? null
           : { kind: 'send', id: todo.id, send: startSendBubble(todo, state.availableBots, state.prefs) }
         state.popover = null
-        render(['header', 'summary', 'list'])
+        render(['header', 'list'])
         if (!closing) {
           if (state.availableBots.length === 0) {
             void loadAvailableBots(false)
@@ -1404,13 +1407,6 @@ function onAct(act: string, target: HTMLElement): void {
         render(['list'])
       }
       return
-    case 'copy-ref':
-      if (value) {
-        void copyText(value).then((copied) =>
-          showToast(copied ? 'success' : 'danger', copied ? `Copied ${value}.` : 'Could not copy to the clipboard.')
-        )
-      }
-      return
     case 'row-close':
       state.row = null
       return render(['list'])
@@ -1453,7 +1449,7 @@ document.addEventListener('click', (event) => {
         state.row = null
       }
       if (!control) {
-        render(['header', 'summary', 'list'])
+        render(['header', 'list'])
         return
       }
     }
@@ -1481,7 +1477,7 @@ document.addEventListener('dblclick', (event) => {
     state.popover = null
     state.formBind = null
     state.row = { kind: 'edit', id: todo.id, form: formOf(todo) }
-    render(['header', 'summary', 'list'])
+    render(['header', 'list'])
     focusField('text', 'edit')
   }
 })
@@ -1494,7 +1490,7 @@ function onInput(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
     case 'search':
       state.search = field.value
       state.confirmClear = false
-      return render(['summary', 'list'])
+      return render(['header', 'list'])
     case 'bind-search':
       if (state.row?.kind === 'bind') {
         state.row = { ...state.row, bind: { ...state.row.bind, query: field.value } }
@@ -1616,7 +1612,7 @@ document.addEventListener('keydown', (event) => {
       if (state.row?.kind === 'menu') {
         state.row = null
       }
-      render(['header', 'summary', 'list'])
+      render(['header', 'list'])
     } else if (state.row !== null) {
       state.row = null
       render(['list'])

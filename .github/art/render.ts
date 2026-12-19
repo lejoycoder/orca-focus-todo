@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { composer, header, list, summary } from '../../src/ui/view.ts'
+import { composer, header, list } from '../../src/ui/view.ts'
 import { NOW, SCENES, type Scene, type SceneId } from './scenes.ts'
 import { THEMES, type Theme } from './themes.ts'
 
@@ -31,18 +31,10 @@ function panelPage(scene: Scene, theme: Theme): string {
   return `<!doctype html><html class="${theme.scheme}"><head><meta charset="utf-8"><style>${themeCss(theme)}${css}
     html,body{background:var(--orca-background);color:var(--orca-foreground)}
     /* Chrome lays a headless page out wider than a sidebar; the panel keeps the sidebar's width. */
-    body{width:${WIDTH}px;overflow:hidden}
-    ${
-      // A still picture has no pointer: the list it names shows as pointed at.
-      scene.pointAt
-        ? `.list-row:has([data-act="list-pick"][data-value="${scene.pointAt}"]) .list-row-actions{display:flex}
-    .list-row:has([data-act="list-pick"][data-value="${scene.pointAt}"]) > .menu-item{background:var(--subtle-strong)}`
-        : ''
-    }</style></head><body>
+    body{width:${WIDTH}px;overflow:hidden}</style></head><body>
     <div id="app">
       <div id="header">${header(state, NOW)}</div>
       <div id="composer">${composer(state)}</div>
-      <div id="summary">${summary(state, NOW)}</div>
       <div id="list">${list(state, NOW)}</div>
     </div></body></html>`
 }

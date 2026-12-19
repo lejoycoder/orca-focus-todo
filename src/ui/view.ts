@@ -24,7 +24,6 @@ import {
   botChoicesWithCurrent,
   botDisplayLabel,
   botOptionKey,
-  countsOf,
   currentList,
   DEFAULT_TITLE,
   DUE_FILTER_LABELS,
@@ -33,22 +32,21 @@ import {
   filterBots,
   groupedVisibleTodos,
   inView,
+  isDoneExpanded,
   isFiltered,
   listTodos,
   MAX_TITLE_LENGTH,
   NO_BOT,
-  progressOf,
-  shownTitle,
   SORT_LABELS,
   SORTS,
+  visibleDoneTodos,
+  visibleOpenTodos,
   visibleTodos,
   type BindState,
-  type Progress,
   type SendState,
   type Sort,
   type TaskForm,
-  type UiState,
-  type View
+  type UiState
 } from './state.ts'
 
 const e = escapeHtml
@@ -57,6 +55,7 @@ const ICONS = {
   plus: '<path d="M5 12h14M12 5v14"/>',
   close: '<path d="M18 6 6 18M6 6l12 12"/>',
   filter: '<path d="M3 6h18M7 12h10M10 18h4"/>',
+  sort: '<path d="M7 15V5M7 5 4 8M7 5l3 3M17 9v10m0 0-3-3m3 3 3-3"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -213,49 +212,37 @@ function openCountsByList(todos: readonly Todo[]): OpenListCounts {
   return { total, byList }
 }
 
-export function listsPopover(state: UiState, openCounts = openCountsByList(state.todos)): string {
+export function listsPopover(state: UiState): string {
   const current = currentList(state.prefs)
-  const all = (id: string) => state.todos.filter((todo) => (todo.list ?? DEFAULT_LIST) === id).length
-  const shown = (id: string) => !state.allLists && id === current.id
-  const allLists =
-    state.prefs.lists.length > 1
-      ? `<button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${state.allLists}" data-act="list-all" data-value=""><span class="tick">${state.allLists ? icon('check') : ''}</span><span class="grow truncate">${ALL_LISTS_TITLE}</span><span class="count">${openCounts.total}</span></button><div class="menu-rule"></div>`
-      : ''
+  const title = state.allLists ? ALL_LISTS_TITLE : e(current.title)
+  const count = state.todos.filter((todo) => (todo.list ?? DEFAULT_LIST) === current.id).length
   const defaultTitle = state.prefs.lists.find((item) => item.id === DEFAULT_LIST)?.title ?? DEFAULT_TITLE
-  const lists = state.prefs.lists
-    .map((list) => {
-      const title = e(list.title)
-      if (state.confirmList === list.id) {
-        const count = all(list.id)
-        return `<div class="menu-confirm"><span class="grow">Delete "${title}"?${count > 0 ? ` (${count} → ${e(defaultTitle)})` : ''}</span>
-            <button class="text-button" type="button" data-act="list-delete-no">Keep</button>
-            <button class="text-button danger" type="button" data-act="list-delete-yes" data-value="${e(list.id)}">Delete</button></div>`
-      }
-      return `<div class="list-row">
-        <button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${shown(list.id)}" data-act="list-pick" data-value="${e(list.id)}"><span class="tick">${shown(list.id) ? icon('check') : ''}</span><span class="grow truncate">${title}</span><span class="count">${openCounts.byList.get(list.id) ?? 0}</span></button>
-        <span class="list-row-actions">
-          ${iconButton('list-rename', 'edit', `Rename "${list.title}"`, `data-value="${e(list.id)}"`)}
-          ${list.id === DEFAULT_LIST ? '' : iconButton('list-delete', 'trash', `Delete "${list.title}"`, `data-value="${e(list.id)}"`)}
-        </span>
-      </div>`
-    })
-    .join('')
-  const item = (act: string, name: IconName, label: string, className = '') =>
-    `<button class="menu-item ${className}" type="button" role="menuitem" data-act="${act}">${icon(name, 'lead')}<span class="grow">${label}</span></button>`
+  const archivedCount = listTodos(state).filter((todo) => todo.archivedAt !== undefined).length
+  const item = (act: string, name: IconName, label: string, className = '', extra = '') =>
+    `<button class="menu-item ${className}" type="button" role="menuitem" data-act="${act}" ${extra}>${icon(name, 'lead')}<span class="grow">${label}</span></button>`
+  const manage = state.allLists
+    ? ''
+    : `${
+        state.confirmList === current.id
+          ? `<div class="menu-confirm"><span class="grow">Delete "${title}"?${count > 0 ? ` (${count} → ${e(defaultTitle)})` : ''}</span>
+          <button class="text-button" type="button" data-act="list-delete-no">Keep</button>
+          <button class="text-button danger" type="button" data-act="list-delete-yes" data-value="${e(current.id)}">Delete</button></div>`
+          : `${item('list-rename', 'edit', 'Rename category', '', `data-value="${e(current.id)}"`)}
+         ${current.id === DEFAULT_LIST ? '' : item('list-delete', 'trash', 'Delete category', 'danger', `data-value="${e(current.id)}"`)}`
+      }<div class="menu-rule"></div>`
+  const archivedToggle = `<button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="${state.prefs.view === 'archived'}" data-act="tab" data-value="${state.prefs.view === 'archived' ? 'open' : 'archived'}">${icon('archive', 'lead')}<span class="grow">Archived</span><span class="count">${archivedCount}</span></button>`
   const autoTick = `<button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="${state.autoTickOnItemDone}" data-act="auto-tick-toggle" title="Automatically tick a to-do when its bound Bot Item becomes Done">${icon('circleCheck', 'lead')}<span class="grow menu-two"><span>Auto-tick on Item Done</span><span class="menu-sub truncate">${state.autoTickOnItemDone ? 'On' : 'Off'}</span></span></button>`
   const more = state.listsMore
     ? `<div class="menu-sub-items">
         ${state.allLists ? '' : item('export-markdown', 'download', 'Export this list (Markdown)')}
         ${item('export-json', 'download', 'Export a backup (JSON)')}
-        ${state.allLists ? '' : item('import', 'upload', 'Import a file…')}
+        ${item('import', 'upload', 'Import a file…')}
       </div>`
     : ''
   return `<div class="popover lists-popover" role="menu">
-    <div class="menu-head"><span class="menu-title">Lists</span></div>
-    ${allLists}
-    ${lists}
-    ${item('list-new', 'plus', 'New list')}
-    <div class="menu-rule"></div>
+    <div class="menu-head"><span class="menu-title truncate">${title}</span></div>
+    ${manage}
+    ${archivedToggle}
     <button class="menu-item" type="button" role="menuitem" data-act="lists-more" aria-expanded="${state.listsMore}">${icon('download', 'lead')}<span class="grow">Export and import</span>${icon('chevron', `caret${state.listsMore ? ' open' : ''}`)}</button>
     ${more}
     <div class="menu-rule"></div>
@@ -263,126 +250,68 @@ export function listsPopover(state: UiState, openCounts = openCountsByList(state
   </div>`
 }
 
-const PROGRESS_PARTS = [
-  { key: 'done', label: 'done' },
-  { key: 'working', label: 'in progress' },
-  { key: 'needsYou', label: 'need you' },
-  { key: 'open', label: 'to do' }
-] as const
-
-function progressBar(progress: Progress): string {
-  if (progress.total === 0) {
-    return ''
-  }
-  const parts = PROGRESS_PARTS.filter((part) => progress[part.key] > 0)
-  const words = (part: (typeof PROGRESS_PARTS)[number]) =>
-    `${progress[part.key]} ${part.key === 'needsYou' && progress.needsYou === 1 ? 'needs you' : part.label}`
-  const percent = Math.round((progress.done / progress.total) * 100)
-  const summaryText = `${progress.done} of ${progress.total} done, ${percent}%: ${parts.map(words).join(', ')}`
-  return `<div class="list-progress">
-    <div class="progress-track" role="img" aria-label="${e(summaryText)}">${parts
-      .map((part) => `<span class="progress-part part-${part.key}" style="flex-grow:${progress[part.key]}" data-tip="${e(words(part))}"></span>`)
-      .join('')}</div>
-    <div class="progress-legend" aria-hidden="true"><span class="legend-item"><span class="legend-dot part-done"></span>${progress.done} of ${progress.total} done · ${percent}%</span><span class="grow"></span>${parts
-      .filter((part) => part.key !== 'done')
-      .map((part) => `<span class="legend-item"><span class="legend-dot part-${part.key}"></span>${words(part)}</span>`)
-      .join('')}</div>
-  </div>`
+export function sortPopover(state: UiState): string {
+  const sortItem = (sort: Sort) =>
+    `<button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${state.prefs.sort === sort}" data-act="sort" data-value="${sort}"><span class="tick">${state.prefs.sort === sort ? icon('check') : ''}</span><span class="grow">${SORT_LABELS[sort]}</span></button>`
+  return `<div class="popover sort-popover" role="menu"><div class="menu-head"><span class="menu-title">Sort</span></div>${SORTS.map(sortItem).join('')}</div>`
 }
 
 function categoryBar(state: UiState, openCounts: OpenListCounts): string {
   const current = currentList(state.prefs)
+  const listsOpen = state.popover === 'lists'
+  const allPill = state.allLists
+    ? `<span class="cat-pill active has-manage"><button class="cat-pill-main" type="button" role="tab" aria-selected="true" data-act="list-all"><span class="truncate">${ALL_LISTS_TITLE}</span><span class="pill-count">${openCounts.total}</span></button><button class="cat-pill-manage" type="button" data-act="lists-toggle" aria-haspopup="menu" aria-expanded="${listsOpen}" title="全局操作与设置" aria-label="全局操作与设置">${icon('chevron', 'cat-caret')}</button></span>`
+    : `<button class="cat-pill" type="button" role="tab" aria-selected="false" data-act="list-all">${ALL_LISTS_TITLE}<span class="pill-count">${openCounts.total}</span></button>`
   const pills = state.prefs.lists
     .map((cat) => {
       const active = !state.allLists && current.id === cat.id
-      return `<button class="cat-pill${active ? ' active' : ''}" type="button" role="tab" aria-selected="${active}" data-act="list-pick" data-value="${e(cat.id)}" data-drop-list="${e(cat.id)}"><span class="truncate">${e(cat.title)}</span><span class="pill-count">${openCounts.byList.get(cat.id) ?? 0}</span></button>`
+      if (active && state.renaming) {
+        return `<input class="cat-rename-input" data-input="title" maxlength="${MAX_TITLE_LENGTH}" aria-label="List name" value="${e(cat.title)}" autocomplete="off" spellcheck="false">`
+      }
+      if (active) {
+        return `<span class="cat-pill active has-manage" data-drop-list="${e(cat.id)}"><button class="cat-pill-main" type="button" role="tab" aria-selected="true" data-act="list-pick" data-value="${e(cat.id)}"><span class="truncate">${e(cat.title)}</span><span class="pill-count">${openCounts.byList.get(cat.id) ?? 0}</span></button><button class="cat-pill-manage" type="button" data-act="lists-toggle" aria-haspopup="menu" aria-expanded="${listsOpen}" title="管理分类「${e(cat.title)}」" aria-label="管理分类「${e(cat.title)}」">${icon('chevron', 'cat-caret')}</button></span>`
+      }
+      return `<button class="cat-pill" type="button" role="tab" aria-selected="false" data-act="list-pick" data-value="${e(cat.id)}" data-drop-list="${e(cat.id)}"><span class="truncate">${e(cat.title)}</span><span class="pill-count">${openCounts.byList.get(cat.id) ?? 0}</span></button>`
     })
     .join('')
-  return `<div class="category-bar" role="tablist" aria-label="Categories">
-    <button class="cat-pill${state.allLists ? ' active' : ''}" type="button" role="tab" aria-selected="${state.allLists}" data-act="list-all">${ALL_LISTS_TITLE}<span class="pill-count">${openCounts.total}</span></button>
-    ${pills}
-    <button class="cat-pill cat-add" type="button" data-act="list-new" title="New category" aria-label="New category">${icon('plus')}</button>
+  return `<div class="category-bar-wrap anchor">
+    <div class="category-bar" role="tablist" aria-label="Categories">
+      ${allPill}
+      ${pills}
+      <button class="cat-pill cat-add" type="button" data-act="list-new" title="New category" aria-label="New category">${icon('plus')}</button>
+    </div>
+    ${listsOpen ? listsPopover(state) : ''}
   </div>`
 }
 
 export function header(state: UiState, now: number): string {
-  const scopedTodos = listTodos(state)
-  const counts = countsOf(scopedTodos, dayOf(now))
   const openCounts = openCountsByList(state.todos)
-  const subtitle = [
-    `${counts.open} open`,
-    counts.urgent > 0 ? `${counts.urgent} urgent` : '',
-    counts.overdue > 0 ? `<span class="overdue">${counts.overdue} overdue</span>` : ''
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  const needsYouCount =
+    state.prefs.view === 'archived' ? 0 : visibleOpenTodos(state, dayOf(now)).filter(needsYou).length
   const filtered = isFiltered(state)
   const filterOpen = state.popover === 'filter'
-  const listsOpen = state.popover === 'lists'
-  const title = shownTitle(state)
-  const unnamed = state.prefs.lists.length === 1 && title === DEFAULT_TITLE
-  const rename = state.allLists
-    ? ''
-    : `<button class="title-edit${unnamed ? ' unnamed' : ''}" type="button" data-act="title-edit" title="Rename" aria-label="Rename the list, now &quot;${e(title)}&quot;">${icon('edit')}</button>`
+  const sortOpen = state.popover === 'sort'
+  const needsYouBadge =
+    needsYouCount > 0
+      ? `<button class="needs-you-pill" type="button" data-act="jump-needs-you" title="定位到等你拍板任务" aria-label="${needsYouCount} 等你拍板"><span class="truncate">${needsYouCount} 等你拍板</span></button>`
+      : ''
   return `<div class="header">
-    <div class="grow">
-      ${
-        state.renaming
-          ? `<input class="title-input" data-input="title" maxlength="${MAX_TITLE_LENGTH}" aria-label="List name" value="${e(title)}" autocomplete="off" spellcheck="false">`
-          : `<div class="title-row anchor">
-              <button class="title" type="button" data-act="lists-toggle" aria-expanded="${listsOpen}" title="Categories and settings"><span class="truncate">${e(title)}</span>${icon('chevron', 'title-caret')}</button>
-              ${rename}
-              ${listsOpen ? listsPopover(state, openCounts) : ''}
-            </div>`
-      }
-      <div class="subtitle">${subtitle}</div>
-    </div>
-    ${iconButton('bot-refresh', 'refresh', state.botItemsLoading ? 'Refreshing Bots…' : 'Refresh Bots & Items', state.botItemsLoading ? 'disabled' : '', state.botItemsLoading ? 'spin' : '')}
-    ${iconButton('search-toggle', 'search', state.searching ? 'Close search' : 'Search', `aria-expanded="${state.searching}"`)}
-    <div class="anchor">
-      ${iconButton('filter-toggle', 'filter', filtered ? 'Filter (active)' : 'Filter', `aria-expanded="${filterOpen}" ${filtered ? 'data-on="true"' : ''}`)}
+    <div class="header-top">
+      <div class="header-brand">
+        <span class="brand-title">Focus Todo</span>
+        ${needsYouBadge}
+      </div>
+      <div class="header-tools">
+        ${iconButton('sort-toggle', 'sort', `Sort: ${SORT_LABELS[state.prefs.sort]}`, `aria-expanded="${sortOpen}"`)}
+        ${iconButton('search-toggle', 'search', state.searching ? 'Close search' : 'Search', `aria-expanded="${state.searching}"`)}
+        ${iconButton('filter-toggle', 'filter', filtered ? 'Filter (active)' : 'Filter', `aria-expanded="${filterOpen}" ${filtered ? 'data-on="true"' : ''}`)}
+        ${iconButton('bot-refresh', 'refresh', state.botItemsLoading ? 'Refreshing Bots…' : 'Refresh Bots & Items', state.botItemsLoading ? 'disabled' : '', state.botItemsLoading ? 'spin' : '')}
+        <button class="add-primary-btn${state.adding ? ' active' : ''}" type="button" data-act="add-toggle" title="${state.adding ? 'Close' : 'New to-do'}" aria-label="${state.adding ? 'Close' : 'New to-do'}" aria-expanded="${state.adding}">${icon(state.adding ? 'close' : 'plus')}<span>${state.adding ? '关闭' : '新建'}</span></button>
+      </div>
+      ${sortOpen ? sortPopover(state) : ''}
       ${filterOpen ? filterPopover(state) : ''}
     </div>
-    ${iconButton('add-toggle', state.adding ? 'close' : 'plus', state.adding ? 'Close' : 'New to-do')}
     ${categoryBar(state, openCounts)}
-    ${progressBar(progressOf(scopedTodos))}
-  </div>`
-}
-
-// --- summary line --------------------------------------------------------------------------
-
-const VIEW_LABELS: Record<View, string> = { open: 'Open', done: 'Done', all: 'All', archived: 'Archived' }
-
-export function summary(state: UiState, now: number): string {
-  const today = dayOf(now)
-  const shown = visibleTodos(state, today)
-  const archived = state.prefs.view === 'archived'
-  const doneShown = archived ? 0 : shown.filter((todo) => todo.done).length
-  const sortOpen = state.popover === 'sort'
-  const sortItem = (sort: Sort) =>
-    `<button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${state.prefs.sort === sort}" data-act="sort" data-value="${sort}"><span class="tick">${state.prefs.sort === sort ? icon('check') : ''}</span><span class="grow">${SORT_LABELS[sort]}</span></button>`
-  const clear = state.confirmClear
-    ? `<span class="confirm">Delete ${doneShown} done?
-        <button class="text-button" type="button" data-act="clear-no">Keep</button>
-        <button class="text-button danger" type="button" data-act="clear-yes">Delete</button></span>`
-    : doneShown > 0
-      ? `<button class="text-button" type="button" data-act="archive-done" title="Put the done to-dos listed here away">Archive done</button><button class="text-button" type="button" data-act="clear-ask">Clear done</button>`
-      : ''
-  const counts = countsOf(listTodos(state), today)
-  const viewOpen = state.popover === 'view'
-  const viewItem = (view: View, count: number) =>
-    `<button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${state.prefs.view === view}" data-act="tab" data-value="${view}"><span class="tick">${state.prefs.view === view ? icon('check') : ''}</span><span class="grow">${VIEW_LABELS[view]}</span><span class="count">${count}</span></button>`
-  return `<div class="summary">
-    <div class="anchor">
-      <button class="view-button" type="button" data-act="view-toggle" aria-expanded="${viewOpen}" aria-label="Show ${VIEW_LABELS[state.prefs.view]} to-dos, ${shown.length} listed">${VIEW_LABELS[state.prefs.view]}<span class="count">${shown.length}</span>${icon('chevron')}</button>
-      ${viewOpen ? `<div class="popover view-popover" role="menu">${viewItem('open', counts.open)}${viewItem('done', counts.done)}${viewItem('all', counts.open + counts.done)}<div class="menu-rule"></div>${viewItem('archived', counts.archived)}</div>` : ''}
-    </div>
-    <span class="grow"></span>
-    ${clear}
-    <div class="anchor">
-      <button class="text-button sort-button" type="button" data-act="sort-toggle" aria-expanded="${sortOpen}">${SORT_LABELS[state.prefs.sort]}${icon('chevron')}</button>
-      ${sortOpen ? `<div class="popover sort-popover" role="menu">${SORTS.map(sortItem).join('')}</div>` : ''}
-    </div>
   </div>`
 }
 
@@ -719,10 +648,6 @@ function sendBubble(state: UiState, todo: Todo, send: SendState): string {
   </div>`
 }
 
-function refTip(ref: string): string {
-  return `${ref} is this to-do's address. Click to copy it.`
-}
-
 function botItemStrip(todo: Todo): string {
   const binding = todo.botItem
   if (!binding) {
@@ -805,7 +730,7 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
   const showListChip = options.showListChip ?? state.allLists
   const meta = [
     showListChip
-      ? `<button class="meta-item list-chip" type="button" data-act="list-pick" data-value="${e(todo.list ?? DEFAULT_LIST)}" data-tip="${e(listTitle)}" aria-label="${e(listTitle)}">${icon('list')}<span class="truncate">${e(listTitle)}</span></button>`
+      ? `<span class="meta-item list-chip" title="${e(listTitle)}">${icon('list')}<span class="truncate">${e(listTitle)}</span></span>`
       : '',
     priority === 'none'
       ? ''
@@ -824,10 +749,7 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
       (link) =>
         `<button class="chip link-chip" type="button" data-act="link" data-href="${e(link.href)}" data-tip="Open ${e(link.href)}">${icon(LINK_ICONS[link.kind])}<span class="truncate">${e(link.label)}</span></button>`
     ),
-    `<span class="meta-item">${icon('clock')}${ageOf(todo.createdAt, now)}</span>`,
-    todo.ref
-      ? `<button class="meta-item ref" type="button" data-act="copy-ref" data-value="${e(todo.ref)}" data-tip="${e(refTip(todo.ref))}" aria-label="Copy the address ${e(todo.ref)}">${e(todo.ref)}</button>`
-      : ''
+    `<span class="meta-item">${icon('clock')}${ageOf(todo.createdAt, now)}</span>`
   ].join('')
   const below =
     action?.kind === 'send'
@@ -866,57 +788,116 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
   </li>`
 }
 
-const EMPTY: Record<View, { title: string; detail: string }> = {
+const EMPTY: Record<'open' | 'all' | 'archived', { title: string; detail: string }> = {
   open: { title: 'All done', detail: 'Nothing is open.' },
-  done: { title: 'Nothing done yet', detail: 'To-dos you finish are listed here.' },
   all: { title: 'No to-dos', detail: 'Press + to add one.' },
   archived: { title: 'Nothing archived', detail: 'Done to-dos you put away are kept here.' }
 }
 
+function doneSectionParts(state: UiState, doneTodos: readonly Todo[], doneOpen: boolean, now: number): string[] {
+  if (doneTodos.length === 0) {
+    return []
+  }
+  const clear = state.confirmClear
+    ? `<span class="confirm">Delete ${doneTodos.length} done?
+        <button class="text-button" type="button" data-act="clear-no">Keep</button>
+        <button class="text-button danger" type="button" data-act="clear-yes">Delete</button></span>`
+    : `<button class="text-button" type="button" data-act="archive-done" title="Put the done to-dos listed here away">Archive done</button><button class="text-button" type="button" data-act="clear-ask">Clear done</button>`
+  const parts: string[] = [
+    `<li class="done-group-head${doneOpen ? '' : ' collapsed'}">
+      <button class="cat-group-toggle done-group-toggle" type="button" data-act="done-toggle" aria-expanded="${doneOpen}">
+        ${icon('chevron', 'group-caret')}
+        <span class="cat-group-title">已完成</span>
+        <span class="count">${doneTodos.length}</span>
+      </button>
+      ${doneOpen ? `<span class="done-group-actions">${clear}</span>` : ''}
+    </li>`
+  ]
+  if (doneOpen) {
+    parts.push(...doneTodos.map((todo) => row(state, todo, now)))
+  }
+  return parts
+}
+
 export function list(state: UiState, now: number): string {
   const today = dayOf(now)
-  const heading = (text: string, count?: number) =>
-    `<li class="group-label" role="presentation">${text}${count === undefined ? '' : `<span class="count">${count}</span>`}</li>`
+  const heading = (text: string, count?: number, extraClass = '', extraAttr = '') =>
+    `<li class="group-label${extraClass ? ` ${extraClass}` : ''}"${extraAttr} role="presentation">${text}${count === undefined ? '' : `<span class="count">${count}</span>`}</li>`
+
+  if (state.prefs.view === 'archived') {
+    const shown = visibleTodos(state, today)
+    const bar = `<div class="archived-bar"><span class="archived-title">Archived<span class="count">${shown.length}</span></span><button class="text-button" type="button" data-act="tab" data-value="open">Back</button></div>`
+    if (shown.length > 0) {
+      return `${bar}<ul class="rows">${shown.map((todo) => row(state, todo, now)).join('')}</ul>`
+    }
+    const narrowed = inView(state).length > 0
+    return `${bar}<div class="empty">
+      ${icon(narrowed ? 'search' : 'circleCheck', 'empty-icon')}
+      <div class="empty-title">${narrowed ? 'No match' : EMPTY.archived.title}</div>
+      <div class="empty-detail">${narrowed ? 'No to-do matches the search and filters.' : EMPTY.archived.detail}</div>
+    </div>`
+  }
+
+  const doneTodos = visibleDoneTodos(state, today)
+  const doneOpen = isDoneExpanded(state, doneTodos.length)
+  const doneParts = doneSectionParts(state, doneTodos, doneOpen, now)
+  const openParts: string[] = []
 
   if (state.allLists) {
-    const { pinned, groups } = groupedVisibleTodos(state, today)
-    if (pinned.length > 0 || groups.length > 0) {
-      const parts: string[] = []
-      if (pinned.length > 0) {
-        parts.push(heading('Needs you', pinned.length))
-        parts.push(...pinned.map((todo) => row(state, todo, now, { showListChip: true })))
+    const { pinned, groups } = groupedVisibleTodos({ ...state, prefs: { ...state.prefs, view: 'open' } }, today)
+    if (pinned.length > 0) {
+      openParts.push(heading('Needs you', pinned.length, 'group-needs-you', ' data-section="needs-you"'))
+      openParts.push(...pinned.map((todo) => row(state, todo, now, { showListChip: true })))
+    }
+    for (const group of groups) {
+      openParts.push(
+        `<li class="cat-group-head${group.collapsed ? ' collapsed' : ''}" data-list-id="${e(group.list.id)}">
+          <button class="cat-group-toggle" type="button" data-act="group-toggle" data-value="${e(group.list.id)}" aria-expanded="${!group.collapsed}">
+            ${icon('chevron', 'group-caret')}
+            <span class="cat-group-title truncate">${e(group.list.title)}</span>
+          </button>
+        </li>`
+      )
+      if (!group.collapsed) {
+        openParts.push(...group.todos.map((todo) => row(state, todo, now, { showListChip: false })))
       }
-      for (const group of groups) {
-        parts.push(
-          `<li class="cat-group-head${group.collapsed ? ' collapsed' : ''}" data-list-id="${e(group.list.id)}">
-            <button class="cat-group-toggle" type="button" data-act="group-toggle" data-value="${e(group.list.id)}" aria-expanded="${!group.collapsed}">
-              ${icon('chevron', 'group-caret')}
-              <span class="cat-group-title truncate">${e(group.list.title)}</span>
-              <span class="count">${group.todos.length}</span>
-            </button>
-          </li>`
-        )
-        if (!group.collapsed) {
-          parts.push(...group.todos.map((todo) => row(state, todo, now, { showListChip: false })))
-        }
-      }
-      return `<ul class="rows">${parts.join('')}</ul>`
     }
   } else {
-    const shown = visibleTodos(state, today)
+    const shown = visibleOpenTodos(state, today)
     if (shown.length > 0) {
       const waiting = shown.filter(needsYou).length
       const rows = shown.map((todo) => row(state, todo, now))
-      return waiting === 0
-        ? `<ul class="rows">${rows.join('')}</ul>`
-        : `<ul class="rows">${heading('Needs you', waiting)}${rows.slice(0, waiting).join('')}${
-            rows.length > waiting ? heading('Everything else') : ''
-          }${rows.slice(waiting).join('')}</ul>`
+      if (waiting === 0) {
+        openParts.push(...rows)
+      } else {
+        openParts.push(heading('Needs you', waiting, 'group-needs-you', ' data-section="needs-you"'))
+        openParts.push(...rows.slice(0, waiting))
+        if (rows.length > waiting) {
+          openParts.push(heading('Everything else'))
+          openParts.push(...rows.slice(waiting))
+        }
+      }
     }
   }
-  const narrowed = inView(state).length > 0
-  const nothing = listTodos(state).filter((todo) => todo.archivedAt === undefined).length === 0
-  const empty = narrowed ? null : nothing && state.prefs.view !== 'archived' ? EMPTY.all : EMPTY[state.prefs.view]
+
+  if (openParts.length > 0) {
+    return `<ul class="rows">${openParts.join('')}${doneParts.join('')}</ul>`
+  }
+
+  if (doneParts.length > 0) {
+    if (doneOpen) {
+      return `<ul class="rows">${doneParts.join('')}</ul>`
+    }
+    return `<div class="empty">
+      ${icon('circleCheck', 'empty-icon')}
+      <div class="empty-title">${EMPTY.open.title}</div>
+      <div class="empty-detail">${EMPTY.open.detail}</div>
+    </div><ul class="rows rows-done-only">${doneParts.join('')}</ul>`
+  }
+
+  const live = listTodos(state).filter((todo) => todo.archivedAt === undefined)
+  const narrowed = live.length > 0
+  const empty = narrowed ? null : EMPTY.all
   return `<div class="empty">
     ${icon(empty ? 'circleCheck' : 'search', 'empty-icon')}
     <div class="empty-title">${empty ? empty.title : 'No match'}</div>

@@ -138,8 +138,6 @@ export interface Scene {
   alt: string
   height: number
   state: UiState
-  /** A list in the menu shown as pointed at, so its rename and delete show. */
-  pointAt?: string
 }
 
 const billingTodo = work.find((todo) => todo.id === 'billing') as Todo
@@ -200,11 +198,10 @@ export const SCENES: Scene[] = [
   },
   {
     id: 'lists-menu',
-    caption: 'Categories and settings',
-    alt: 'The category menu: 全部, each category with rename and delete, export/import, and auto-tick on Bot Item completion.',
+    caption: 'Category management and settings',
+    alt: 'The compact category management menu opened from the active category pill: rename, delete, export/import, and auto-tick on Bot Item completion.',
     height: 570,
-    pointAt: 'life',
-    state: base({ todos: inLists, prefs, popover: 'lists' })
+    state: base({ todos: inLists, prefs: { ...prefs, list: 'work' }, popover: 'lists' })
   },
   {
     id: 'all-lists',
