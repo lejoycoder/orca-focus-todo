@@ -1,7 +1,7 @@
 // Fetches Orca local bots and their items via the `orca` CLI JSON interface, and applies live
 // status updates to bound to-dos. Remote paired-server bots (with a `server` field) are skipped
 // so an offline peer machine never stalls local polling.
-import { withDone } from '../core/todos.ts'
+import { PRIORITY_LABELS, priorityOf, titleOf, withDone } from '../core/todos.ts'
 import { BOT_ITEM_STATUSES, type BotItemBinding, type BotItemStatus, type Todo } from '../core/types.ts'
 import type { OrcaCli } from './cli.ts'
 
@@ -15,6 +15,20 @@ export interface LocalBot {
   name: string
   agent?: string
   paused?: boolean
+}
+
+/** A Bot selectable for binding or one-click send (includes paired remote bots with `server`). */
+export interface AvailableBot extends LocalBot {
+  server?: string
+}
+
+export interface BotChatSummary {
+  id: string
+  title?: string
+  lastActivityAt?: number
+  lastAsked?: string
+  home?: boolean
+  closed?: boolean
 }
 
 export interface BotItemInfo {
@@ -70,32 +84,190 @@ function extractText(value: unknown): string | undefined {
   return undefined
 }
 
-/** Filters `orca bot list --json` output to local bots only (skips remote paired-server bots). */
-export function parseLocalBots(raw: unknown): LocalBot[] {
+function extractServer(raw: unknown): string | undefined {
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim()
+  }
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+  const obj = raw as Record<string, unknown>
+  for (const key of ['on', 'name'] as const) {
+    if (typeof obj[key] === 'string' && obj[key].trim()) {
+      return obj[key].trim()
+    }
+  }
+  return undefined
+}
+
+/** Parses all available bots from `orca bot list --json`, including paired remote bots with `server`. */
+export function parseAvailableBots(raw: unknown): AvailableBot[] {
   const bots = Array.isArray((raw as { bots?: unknown })?.bots) ? ((raw as { bots: unknown[] }).bots) : []
-  const result: LocalBot[] = []
+  const result: AvailableBot[] = []
   for (const entry of bots) {
     if (!entry || typeof entry !== 'object') {
       continue
     }
     const bot = entry as Record<string, unknown>
-    // Skip remote bots belonging to paired servers so offline peers cannot stall polling.
-    if (bot.server != null) {
-      continue
-    }
     const id = typeof bot.id === 'string' ? bot.id.trim() : ''
     const name = typeof bot.name === 'string' ? bot.name.trim() : ''
     if (!id || !name) {
       continue
     }
+    const server = extractServer(bot.server)
     result.push({
       id,
       name,
       ...(typeof bot.agent === 'string' && bot.agent ? { agent: bot.agent } : {}),
-      ...(typeof bot.paused === 'boolean' ? { paused: bot.paused } : {})
+      ...(typeof bot.paused === 'boolean' ? { paused: bot.paused } : {}),
+      ...(server ? { server } : {})
     })
   }
   return result
+}
+
+/** Filters `orca bot list --json` output to local bots only (skips remote paired-server bots). */
+export function parseLocalBots(raw: unknown): LocalBot[] {
+  return parseAvailableBots(raw)
+    .filter((bot) => !bot.server)
+    .map(({ server: _server, ...local }) => local)
+}
+
+/** Parses `orca bot chats --bot <name> --json` output. */
+export function parseBotChats(raw: unknown): BotChatSummary[] {
+  const chats = Array.isArray((raw as { chats?: unknown })?.chats) ? ((raw as { chats: unknown[] }).chats) : []
+  const result: BotChatSummary[] = []
+  for (const entry of chats) {
+    if (!entry || typeof entry !== 'object') {
+      continue
+    }
+    const chat = entry as Record<string, unknown>
+    const id = typeof chat.id === 'string' ? chat.id.trim() : ''
+    if (!id) {
+      continue
+    }
+    result.push({
+      id,
+      ...(typeof chat.title === 'string' && chat.title.trim() ? { title: chat.title.trim() } : {}),
+      ...(typeof chat.lastActivityAt === 'number' && Number.isFinite(chat.lastActivityAt)
+        ? { lastActivityAt: chat.lastActivityAt }
+        : {}),
+      ...(typeof chat.lastAsked === 'string' && chat.lastAsked.trim() ? { lastAsked: chat.lastAsked } : {}),
+      ...(typeof chat.home === 'boolean' ? { home: chat.home } : {}),
+      ...(typeof chat.closed === 'boolean' ? { closed: chat.closed } : {})
+    })
+  }
+  return result
+}
+
+/** Extracts messageId and optional direct chatId/title from `orca orchestration send --full --json` output. */
+export function extractSendMeta(raw: unknown): { messageId?: string; chatId?: string; title?: string } {
+  if (!raw || typeof raw !== 'object') {
+    return {}
+  }
+  const obj = raw as Record<string, unknown>
+  const word = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+  const chat = obj.chat && typeof obj.chat === 'object' ? (obj.chat as Record<string, unknown>) : null
+  const message = obj.message && typeof obj.message === 'object' ? (obj.message as Record<string, unknown>) : null
+  const messageId = word(obj.messageId) ?? word(message?.id) ?? word(obj.id)
+  const chatId = word(obj.chatId) ?? word(chat?.id) ?? word(obj.newChatId) ?? word(obj.targetChatId)
+  const title = word(chat?.title) ?? word(obj.chatTitle)
+  return {
+    ...(messageId ? { messageId } : {}),
+    ...(chatId ? { chatId } : {}),
+    ...(title ? { title } : {})
+  }
+}
+
+export interface MatchNewBotChatOptions {
+  /** Timestamp (ms) right before `orchestration send`; required for safe matching when `beforeIds` is unavailable. */
+  sendStartedAt?: number
+}
+
+/**
+ * Matches the newly created Bot chat after `orchestration send --chat new`.
+ * - When `beforeIds` is available: prefers a newly added non-home chat matching `subject` (title or `lastAsked`),
+ *   then falls back to the latest newly added non-home chat.
+ * - When `beforeIds` is unavailable (`undefined`, e.g. pre-send `bot chats` failed): requires BOTH a strong
+ *   subject match AND `lastActivityAt >= sendStartedAt - 1000`; never blindly falls back to an existing chat.
+ */
+export function matchNewBotChat(
+  chats: readonly BotChatSummary[],
+  beforeIds: ReadonlySet<string> | undefined,
+  subject: string,
+  options: MatchNewBotChatOptions = {}
+): BotChatSummary | undefined {
+  const candidates = chats.filter((chat) => chat.home !== true && (!beforeIds || !beforeIds.has(chat.id)))
+  if (candidates.length === 0) {
+    return undefined
+  }
+  const needle = subject.trim().toLowerCase()
+  const byTimeDesc = (a: BotChatSummary, b: BotChatSummary) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
+  const isStrongMatch = (chat: BotChatSummary): boolean => {
+    if (!needle) {
+      return false
+    }
+    const exactTitle = `focus-todo: ${needle}`
+    const title = (chat.title ?? '').trim().toLowerCase()
+    const asked = (chat.lastAsked ?? '').toLowerCase()
+    return (
+      title === exactTitle ||
+      title.includes(needle) ||
+      asked.includes(exactTitle) ||
+      asked.includes(`subject: ${needle}`) ||
+      asked.includes(needle)
+    )
+  }
+
+  if (beforeIds === undefined) {
+    const sendStartedAt = options.sendStartedAt
+    if (sendStartedAt === undefined || !Number.isFinite(sendStartedAt)) {
+      return undefined
+    }
+    const minActivityAt = sendStartedAt - 1_000
+    const matched = candidates
+      .filter((chat) => chat.lastActivityAt !== undefined && chat.lastActivityAt >= minActivityAt && isStrongMatch(chat))
+      .sort(byTimeDesc)
+    return matched[0]
+  }
+
+  if (needle) {
+    const matched = candidates.filter(isStrongMatch).sort(byTimeDesc)
+    if (matched.length > 0) {
+      return matched[0]
+    }
+  }
+  return [...candidates].sort(byTimeDesc)[0]
+}
+
+/** Builds concise handoff message body for Scheme B one-click send to a Bot. */
+export function buildBotSendBody(input: { todo: Todo; categoryTitle?: string; note?: string }): string {
+  const { todo, categoryTitle, note } = input
+  const lines: string[] = [todo.text.trim() || titleOf(todo)]
+  const meta: string[] = []
+  if (categoryTitle?.trim()) {
+    meta.push(`分类：${categoryTitle.trim()}`)
+  }
+  const priority = priorityOf(todo)
+  if (priority !== 'none') {
+    meta.push(`优先级：${PRIORITY_LABELS[priority]}`)
+  }
+  if (todo.tags && todo.tags.length > 0) {
+    meta.push(`标签：${todo.tags.map((t) => `#${t}`).join(' ')}`)
+  }
+  if (todo.due) {
+    meta.push(`截止：${todo.due}`)
+  }
+  if (meta.length > 0) {
+    lines.push('', meta.join(' | '))
+  }
+  if (note?.trim()) {
+    lines.push('', `补充说明：${note.trim()}`)
+  }
+  const key = todo.ref ?? todo.id
+  const refLine = todo.ref ? `Todo: ${todo.ref} (${todo.id})` : `Todo: ${todo.id}`
+  lines.push('', refLine, `完成后可运行：focus-todo done ${key}`)
+  return `${lines.join('\n')}\n`
 }
 
 /** Parses one raw item from `orca bot item list` or `orca bot item show` at the CLI boundary. */
@@ -170,9 +342,10 @@ export async function fetchBotItems(
   cli: OrcaCli,
   boundTodos: readonly Todo[],
   log: (message: string) => void
-): Promise<{ bots: LocalBot[]; items: BotItemInfo[] }> {
+): Promise<{ bots: LocalBot[]; allBots: AvailableBot[]; items: BotItemInfo[] }> {
   const listedBots = await cli(['bot', 'list'], { timeoutMs: BOT_LIST_TIMEOUT_MS })
-  const bots = parseLocalBots(listedBots)
+  const allBots = parseAvailableBots(listedBots)
+  const bots = allBots.filter((bot) => !bot.server).map(({ server: _server, ...local }) => local)
 
   const byUid = new Map<string, BotItemInfo>()
   const byBotNum = new Map<string, BotItemInfo>()
@@ -240,7 +413,7 @@ export async function fetchBotItems(
     })
   )
 
-  return { bots, items: sortItems([...byUid.values()]) }
+  return { bots, allBots, items: sortItems([...byUid.values()]) }
 }
 
 export interface ApplyBotItemsOptions {

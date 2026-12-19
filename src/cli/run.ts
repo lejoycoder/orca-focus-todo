@@ -2,7 +2,7 @@
 import { findTodo } from '../core/refs.ts'
 import { categoryStats, emptyStore, findCategory, type FocusTodoStore } from '../core/store.ts'
 import { cleanTags, listOf, priorityOf, titleOf, withDone } from '../core/todos.ts'
-import { DEFAULT_LIST, PRIORITIES, type BotItemBinding, type Priority, type Todo, type TodoList } from '../core/types.ts'
+import { DEFAULT_LIST, PRIORITIES, type BotBinding, type BotItemBinding, type Priority, type Todo, type TodoList } from '../core/types.ts'
 import { readStoreFile, resolveStoreDir, updateStoreFile } from '../worker/store.ts'
 
 export interface CliOutput {
@@ -15,14 +15,14 @@ const USAGE = `Usage: focus-todo <command> [options]
 
 Commands:
   categories [--json]
-  list [--category <id|title>] [--open|--done|--all|--archived] [--json]
+  list [--category <id|title>] [--bot <name|none>] [--open|--done|--all|--archived] [--json]
   add <text> [--category <id|title>] [--priority urgent|high|medium|low|none]
-             [--due YYYY-MM-DD] [--tag <t> ...] [--project <p>] [--item <Bot#N>] [--json]
+             [--due YYYY-MM-DD] [--tag <t> ...] [--bot <name|none>] [--item <Bot#N>] [--json]
   done <id|ref> [--undo] [--json]
   move <id|ref> --category <id|title> [--json]
   update <id|ref> [--text <t>] [--category <id|title>] [--priority <p>]
                   [--due <YYYY-MM-DD|none>] [--tag <t> ...] [--clear-tags]
-                  [--project <p|none>] [--item <Bot#N|none>] [--json]
+                  [--bot <name|none>] [--item <Bot#N|none>] [--json]
 `
 
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -57,6 +57,14 @@ function parseDueArg(value: string, allowNone: boolean): string | null {
     throw new Error(`Invalid due date "${value}". Expected YYYY-MM-DD${allowNone ? ' or none' : ''}.`)
   }
   return trimmed
+}
+
+function parseBotArg(value: string): BotBinding | null {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.toLowerCase() === 'none') {
+    return null
+  }
+  return { name: trimmed }
 }
 
 function parseItemArg(value: string, allowNone: boolean): BotItemBinding | null {
@@ -143,10 +151,11 @@ function formatTodoLine(todo: Todo, lists: readonly TodoList[]): string {
   const cat = lists.find((l) => l.id === listOf(todo))?.title ?? DEFAULT_LIST
   const prio = priorityOf(todo) !== 'none' ? ` !${priorityOf(todo)}` : ''
   const due = todo.due ? ` due:${todo.due}` : ''
+  const bot = todo.bot ? ` @bot:${todo.bot.name}${todo.bot.server ? `@${todo.bot.server}` : ''}` : ''
   const proj = todo.project ? ` @${todo.project}` : ''
   const tags = (todo.tags ?? []).map((t) => ` #${t}`).join('')
   const item = todo.botItem ? ` [${todo.botItem.botName}#${todo.botItem.itemNumber}]` : ''
-  return `${mark} ${ref}${titleOf(todo)} (${cat})${prio}${due}${proj}${tags}${item}`
+  return `${mark} ${ref}${titleOf(todo)} (${cat})${prio}${due}${bot}${proj}${tags}${item}`
 }
 
 function ok(json: boolean, payload: unknown, text: string): CliOutput {
@@ -209,7 +218,7 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
       case 'list': {
         const parsed = parseArgs(
           rest,
-          new Set(['category']),
+          new Set(['category', 'bot']),
           new Set(['open', 'done', 'all', 'archived', 'json'])
         )
         if (parsed.positionals.length > 0) {
@@ -223,10 +232,21 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
         const store = (await readStoreFile(dir)) ?? emptyStore()
         const catArg = lastFlag(parsed, 'category')
         const cat = catArg !== undefined ? requireCategory(store.lists, catArg) : undefined
+        const botArg = lastFlag(parsed, 'bot')
+        const botFilter = botArg !== undefined ? botArg.trim().toLowerCase() : undefined
 
         const filtered = store.todos.filter((todo) => {
           if (cat && listOf(todo) !== cat.id) {
             return false
+          }
+          if (botFilter !== undefined) {
+            if (botFilter === '' || botFilter === 'none') {
+              if (todo.bot) {
+                return false
+              }
+            } else if ((todo.bot?.name ?? '').toLowerCase() !== botFilter) {
+              return false
+            }
           }
           if (mode === 'archived') {
             return todo.archivedAt !== undefined
@@ -247,7 +267,7 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
       case 'add': {
         const parsed = parseArgs(
           rest,
-          new Set(['category', 'priority', 'due', 'tag', 'project', 'item']),
+          new Set(['category', 'priority', 'due', 'tag', 'bot', 'project', 'item']),
           new Set(['json'])
         )
         const text = parsed.positionals.join(' ').trim()
@@ -258,6 +278,8 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
         const priority = priorityArg !== undefined ? parsePriorityArg(priorityArg) : 'none'
         const dueArg = lastFlag(parsed, 'due')
         const due = dueArg !== undefined ? parseDueArg(dueArg, false) : null
+        const botArg = lastFlag(parsed, 'bot')
+        const bot = botArg !== undefined ? parseBotArg(botArg) : null
         const projectArg = lastFlag(parsed, 'project')?.trim()
         const itemArg = lastFlag(parsed, 'item')
         const botItem = itemArg !== undefined ? parseItemArg(itemArg, false) : null
@@ -282,6 +304,7 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
             done: false,
             createdAt: now,
             ...(projectArg ? { project: projectArg } : {}),
+            ...(bot ? { bot } : {}),
             ...(priority !== 'none' ? { priority } : {}),
             ...(tags.length > 0 ? { tags } : {}),
             ...(due ? { due } : {}),
@@ -369,7 +392,7 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
       case 'update': {
         const parsed = parseArgs(
           rest,
-          new Set(['text', 'category', 'priority', 'due', 'tag', 'project', 'item']),
+          new Set(['text', 'category', 'priority', 'due', 'tag', 'bot', 'project', 'item']),
           new Set(['clear-tags', 'json'])
         )
         if (parsed.positionals.length !== 1) {
@@ -382,6 +405,7 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
         const dueArg = lastFlag(parsed, 'due')
         const tagArgs = parsed.flags.get('tag')
         const clearTags = parsed.booleans.has('clear-tags')
+        const botArg = lastFlag(parsed, 'bot')
         const projectArg = lastFlag(parsed, 'project')
         const itemArg = lastFlag(parsed, 'item')
 
@@ -392,6 +416,7 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
           dueArg === undefined &&
           tagArgs === undefined &&
           !clearTags &&
+          botArg === undefined &&
           projectArg === undefined &&
           itemArg === undefined
         ) {
@@ -404,6 +429,7 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
         }
         const nextPriority = priorityArg !== undefined ? parsePriorityArg(priorityArg) : undefined
         const nextDue = dueArg !== undefined ? parseDueArg(dueArg, true) : undefined
+        const nextBot = botArg !== undefined ? parseBotArg(botArg) : undefined
         const nextItem = itemArg !== undefined ? parseItemArg(itemArg, true) : undefined
         const nextProject =
           projectArg !== undefined ? (projectArg.trim().toLowerCase() === 'none' ? null : projectArg.trim()) : undefined
@@ -456,6 +482,13 @@ export async function runCli(argv: readonly string[], storeDirOverride?: string)
                   delete next.tags
                 } else {
                   next.tags = nextTags
+                }
+              }
+              if (nextBot !== undefined) {
+                if (nextBot === null) {
+                  delete next.bot
+                } else {
+                  next.bot = nextBot
                 }
               }
               if (nextProject !== undefined) {

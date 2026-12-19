@@ -21,9 +21,10 @@ try {
     }
 
     $srcGlob = (Join-Path $repoRoot 'src').Replace('\', '/')
+    $artGlob = (Join-Path $repoRoot '.github/art').Replace('\', '/')
     $tempTsConfig = @{
       extends = './.orca/types/tsconfig.json'
-      include = @($srcGlob)
+      include = @($srcGlob, $artGlob)
     } | ConvertTo-Json -Depth 4
     Set-Content -Path (Join-Path $tempDir 'tsconfig.json') -Value $tempTsConfig -Encoding UTF8
 

@@ -54,6 +54,43 @@ test('parseStore and normalizeStore enforce schemaVersion 1, default category, o
   assert.equal(storeSignature(normalized), storeSignature(parseStore(JSON.parse(storeSignature(normalized)))))
 })
 
+test('parseStore and normalizeStore preserve bot, botChat, and legacy project fields with stable signature', () => {
+  const parsed = parseStore({
+    schemaVersion: 1,
+    lists: [{ id: DEFAULT_LIST, title: 'Focus Todo' }],
+    todos: [
+      {
+        id: 't1',
+        text: 'Send to remote bot',
+        done: false,
+        createdAt: 10,
+        project: 'legacy-project',
+        bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop', stray: 1 },
+        botChat: {
+          botName: '副机管家',
+          botId: 'b-remote',
+          server: 'office-laptop',
+          messageId: 'm-1',
+          sentAt: 12345,
+          stray: 2
+        }
+      }
+    ],
+    refs: { prefixes: {}, next: {} }
+  })
+  const normalized = normalizeStore(parsed)
+  assert.equal(normalized.todos[0].project, 'legacy-project')
+  assert.deepEqual(normalized.todos[0].bot, { name: '副机管家', id: 'b-remote', server: 'office-laptop' })
+  assert.deepEqual(normalized.todos[0].botChat, {
+    botName: '副机管家',
+    botId: 'b-remote',
+    sentAt: 12345,
+    server: 'office-laptop',
+    messageId: 'm-1'
+  })
+  assert.equal(storeSignature(normalized), storeSignature(parseStore(JSON.parse(storeSignature(normalized)))))
+})
+
 test('resolveStoreDir honours explicit override and ORCA_FOCUS_TODO_DIR without touching home', () => {
   const prev = process.env.ORCA_FOCUS_TODO_DIR
   try {

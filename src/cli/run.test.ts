@@ -230,3 +230,79 @@ test('concurrent CLI child processes write via lock + atomic rename with zero lo
     assert.equal(new Set(parsed.todos.map((t) => t.ref)).size, workers)
   })
 })
+
+test('CLI supports --bot on add/list/update, distinguishes @bot:Name from [Bot#N], promotes --bot in help, and keeps --project silently compatible', async () => {
+  await withTempDir(async (dir) => {
+    const help = await runCli(['--help'], dir)
+    assert.equal(help.code, 0)
+    assert.match(help.stdout, /--bot/)
+    assert.ok(!help.stdout.includes('--project'))
+
+    // Seed a legacy task with `project` to verify smooth backward compatibility.
+    await updateStoreFile(dir, () => ({
+      ...emptyStore(),
+      todos: [
+        {
+          id: 'legacy-1',
+          text: 'Legacy project task',
+          done: false,
+          createdAt: 1,
+          project: 'old-proj',
+          botChat: { botName: '小星', chatId: 'c-1', sentAt: 100 }
+        }
+      ]
+    }))
+
+    // add with --bot and --item simultaneously
+    const addBot = await runCli(['add', '核对标定脚本', '--bot', '小星', '--item', 'CEO#290', '--json'], dir)
+    assert.equal(addBot.code, 0, addBot.stderr)
+    const addedBot = (JSON.parse(addBot.stdout) as { todo: Todo }).todo
+    assert.deepEqual(addedBot.bot, { name: '小星' })
+    assert.deepEqual(addedBot.botItem, { botName: 'CEO', itemNumber: 290 })
+
+    // add with --bot none omits bot; silent --project still works
+    const addNone = await runCli(['add', '未绑任务', '--bot', 'none', '--project', 'compat-proj', '--json'], dir)
+    assert.equal(addNone.code, 0, addNone.stderr)
+    const addedNone = (JSON.parse(addNone.stdout) as { todo: Todo }).todo
+    assert.equal(addedNone.bot, undefined)
+    assert.equal(addedNone.project, 'compat-proj')
+
+    // list --bot filters by bound bot name; plain text renders @bot:小星 distinct from [CEO#290]
+    const listBotText = await runCli(['list', '--bot', '小星'], dir)
+    assert.equal(listBotText.code, 0, listBotText.stderr)
+    assert.ok(listBotText.stdout.includes('@bot:小星'))
+    assert.ok(listBotText.stdout.includes('[CEO#290]'))
+    assert.ok(!listBotText.stdout.includes('未绑任务'))
+
+    const listUnbound = await runCli(['list', '--bot', 'none', '--json'], dir)
+    assert.equal(listUnbound.code, 0, listUnbound.stderr)
+    assert.deepEqual(
+      (JSON.parse(listUnbound.stdout) as { todos: Todo[] }).todos.map((t) => t.id),
+      ['legacy-1', addedNone.id]
+    )
+
+    // --json preserves full botChat and legacy project fields
+    const listAll = await runCli(['list', '--all', '--json'], dir)
+    assert.equal(listAll.code, 0, listAll.stderr)
+    const legacyOut = (JSON.parse(listAll.stdout) as { todos: Todo[] }).todos.find((t) => t.id === 'legacy-1')
+    assert.equal(legacyOut?.project, 'old-proj')
+    assert.deepEqual(legacyOut?.botChat, { botName: '小星', chatId: 'c-1', sentAt: 100 })
+
+    // update --bot switches bot, then --bot none and --bot "" clear it
+    const upd1 = await runCli(['update', addedBot.ref!, '--bot', '副机管家', '--json'], dir)
+    assert.equal(upd1.code, 0, upd1.stderr)
+    assert.deepEqual((JSON.parse(upd1.stdout) as { todo: Todo }).todo.bot, { name: '副机管家' })
+
+    const upd2 = await runCli(['update', addedBot.ref!, '--bot', 'none', '--json'], dir)
+    assert.equal(upd2.code, 0, upd2.stderr)
+    assert.equal((JSON.parse(upd2.stdout) as { todo: Todo }).todo.bot, undefined)
+
+    const upd3 = await runCli(['update', addedBot.ref!, '--bot', 'CEO', '--json'], dir)
+    assert.equal(upd3.code, 0, upd3.stderr)
+    assert.deepEqual((JSON.parse(upd3.stdout) as { todo: Todo }).todo.bot, { name: 'CEO' })
+
+    const upd4 = await runCli(['update', addedBot.ref!, '--bot', '', '--json'], dir)
+    assert.equal(upd4.code, 0, upd4.stderr)
+    assert.equal((JSON.parse(upd4.stdout) as { todo: Todo }).todo.bot, undefined)
+  })
+})

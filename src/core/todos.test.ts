@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
 import {
+  botsOf,
   cleanTags,
   dayOf,
   daysBetween,
@@ -7,6 +8,8 @@ import {
   dueStatus,
   listOf,
   needsYou,
+  parseBot,
+  parseBotChat,
   parseTodos,
   projectsOf,
   sortByPriority,
@@ -136,14 +139,100 @@ test('a to-do needs the person when its bound bot item is needs_you', () => {
   })
 })
 
-test('summaryOf lists open tasks, most pressing first', () => {
+test('summaryOf lists open tasks, most pressing first, with bound Bot instead of project', () => {
   assert.equal(summaryOf([]), 'No open to-dos.')
   assert.equal(
-    summaryOf([todo('a', { project: 'web' }), todo('b', { priority: 'high' }), todo('c', { done: true })]),
-    '- [High] Task b\n- Task a (web)'
+    summaryOf([
+      todo('a', { project: 'web', bot: { name: '小星', id: 'b-star' } }),
+      todo('b', { priority: 'high', bot: { name: '副机管家', server: 'office-laptop' } }),
+      todo('c', { done: true }),
+      todo('d', { project: 'legacy-only' })
+    ]),
+    '- [High] Task b (副机管家 · office-laptop)\n- Task a (小星)\n- Task d'
   )
   const many = Array.from({ length: 12 }, (_, i) => todo(String(i), { createdAt: i }))
   assert.ok(summaryOf(many).endsWith('...and 2 more'))
+})
+
+test('parseBot, parseBotChat, botsOf, and parseTodos whitelist fields while preserving legacy project', () => {
+  assert.deepEqual(
+    parseBot({ name: '  副机管家 ', id: ' b-remote ', server: ' office-laptop ', extra: 'ignored' }),
+    { name: '副机管家', id: 'b-remote', server: 'office-laptop' }
+  )
+  assert.equal(parseBot({ name: '   ' }), undefined)
+  assert.equal(parseBot(null), undefined)
+
+  assert.deepEqual(
+    parseBotChat({
+      botName: ' 小星 ',
+      botId: ' b-star ',
+      chatId: ' chat-1 ',
+      title: ' focus-todo: 激光标定 ',
+      sentAt: 1700000000000,
+      server: '  ',
+      messageId: ' msg-1 ',
+      bogus: 123
+    }),
+    {
+      botName: '小星',
+      botId: 'b-star',
+      chatId: 'chat-1',
+      title: 'focus-todo: 激光标定',
+      sentAt: 1700000000000,
+      messageId: 'msg-1'
+    }
+  )
+  assert.equal(parseBotChat({ botName: '小星', sentAt: Number.NaN }), undefined)
+  assert.equal(parseBotChat({ botName: '', sentAt: 100 }), undefined)
+
+  const parsed = parseTodos([
+    {
+      id: 't1',
+      text: 'Legacy + bot + botChat',
+      done: false,
+      createdAt: 10,
+      project: 'legacy-proj',
+      bot: { name: '小星', id: 'b-star', unknown: true },
+      botChat: { botName: '小星', chatId: 'c-1', sentAt: 20, extra: 'drop' },
+      botItem: { botName: '小星', itemNumber: 42 }
+    },
+    {
+      id: 't2',
+      text: 'Bad bot fields dropped',
+      done: false,
+      createdAt: 11,
+      bot: { name: '' },
+      botChat: { botName: 'CEO' }
+    }
+  ])
+  assert.deepEqual(parsed, [
+    {
+      id: 't1',
+      text: 'Legacy + bot + botChat',
+      done: false,
+      createdAt: 10,
+      project: 'legacy-proj',
+      bot: { name: '小星', id: 'b-star' },
+      botChat: { botName: '小星', chatId: 'c-1', sentAt: 20 },
+      botItem: { botName: '小星', itemNumber: 42 }
+    },
+    {
+      id: 't2',
+      text: 'Bad bot fields dropped',
+      done: false,
+      createdAt: 11
+    }
+  ])
+
+  assert.deepEqual(
+    botsOf([
+      todo('a', { bot: { name: '小星' } }),
+      todo('b'),
+      todo('c', { bot: { name: 'CEO' } }),
+      todo('d', { bot: { name: '小星' } })
+    ]),
+    ['CEO', '小星']
+  )
 })
 
 test('parseTodos keeps the newer fields and valid botItem bindings', () => {

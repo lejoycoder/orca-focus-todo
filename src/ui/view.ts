@@ -5,7 +5,6 @@
 import { linksOf, type LinkKind } from '../core/links.ts'
 import { escapeHtml, renderMarkdown } from '../core/markdownHtml.ts'
 import { HUE_LABELS, HUES } from '../core/palette.ts'
-import { COLOR_LABELS, colorOf, NO_COLOR, PROJECT_COLORS, type ProjectColor, type ProjectColors } from '../core/projectColors.ts'
 import type { SlashCommand } from '../core/slash.ts'
 import {
   BOT_ITEM_STATUS_LABELS,
@@ -22,32 +21,32 @@ import {
 import { DEFAULT_LIST, PRIORITIES, type BotItemBinding, type Priority, type Todo } from '../core/types.ts'
 import {
   ALL_LISTS_TITLE,
+  botChoicesWithCurrent,
+  botDisplayLabel,
+  botOptionKey,
   countsOf,
   currentList,
   DEFAULT_TITLE,
   DUE_FILTER_LABELS,
   DUE_FILTERS,
   filterBotItems,
-  filterProjects,
+  filterBots,
   groupedVisibleTodos,
-  guessListProject,
   inView,
   isFiltered,
   listTodos,
   MAX_TITLE_LENGTH,
-  NO_PROJECT,
+  NO_BOT,
   progressOf,
-  projectChoices,
   shownTitle,
   SORT_LABELS,
   SORTS,
   visibleTodos,
-  workspaceLabel,
   type BindState,
   type Progress,
+  type SendState,
   type Sort,
   type TaskForm,
-  type TodoList,
   type UiState,
   type View
 } from './state.ts'
@@ -67,15 +66,13 @@ const ICONS = {
   down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
-  folder:
-    '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   flag: '<path d="M5 21V4M5 4h11l-1.5 4L16 12H5"/>',
   bot: '<rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 8V4.5M9 13v1.5M15 13v1.5M2 13v2M22 13v2"/>',
+  chat: '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/>',
   edit: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3ZM14 7l3 3"/>',
   trash:
     '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12M9 7V4h6v3"/>',
   undo: '<path d="M4 9h10a5 5 0 0 1 0 10H9M4 9l4-4M4 9l4 4"/>',
-  external: '<path d="M14 5h5v5M19 5l-8 8M11 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-5"/>',
   calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
   tag: '<path d="M4 4h7l9 9-7 7-9-9Z"/><circle cx="8.5" cy="8.5" r="1"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
@@ -84,8 +81,6 @@ const ICONS = {
   upload: '<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>',
   move: '<path d="M4 12h14M13 7l5 5-5 5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
-  branch:
-    '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-7 2.5-11.5 5.5"/>',
   pr: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4M13 3.5 10.5 6 13 8.5"/>',
   issue: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
@@ -96,10 +91,6 @@ const ICONS = {
 const LINK_ICONS: Record<LinkKind, IconName> = { issue: 'issue', pr: 'pr', link: 'link' }
 
 export type IconName = keyof typeof ICONS
-
-function projectDot(colors: ProjectColors, project: string, className = ''): string {
-  return `<span class="dot pc-${colorOf(colors, project)} ${className}" aria-hidden="true"></span>`
-}
 
 export function icon(name: IconName, className = ''): string {
   return `<svg class="icon ${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`
@@ -146,26 +137,26 @@ function filterGroup(title: string, group: string, allOn: boolean, noneOn: boole
 }
 
 export function filterPopover(state: UiState): string {
-  const { hiddenProjects, hiddenPriorities } = state.prefs
+  const { hiddenBots, hiddenPriorities } = state.prefs
   const todos = listTodos(state)
-  const projects = filterProjects(todos)
-  const shownProjects = projects.filter((name) => !hiddenProjects.includes(name))
-  const projectGroup =
-    projects.length === 0
+  const bots = filterBots(todos)
+  const shownBots = bots.filter((name) => !hiddenBots.includes(name))
+  const botGroup =
+    bots.length === 0
       ? ''
       : filterGroup(
-          'Projects',
-          'projects',
-          shownProjects.length === projects.length,
-          shownProjects.length === 0,
-          projects
+          'Bot',
+          'bots',
+          shownBots.length === bots.length,
+          shownBots.length === 0,
+          bots
             .map((name) =>
               checkItem(
-                'filter-project',
+                'filter-bot',
                 name,
-                name === NO_PROJECT ? 'No project' : name,
-                !hiddenProjects.includes(name),
-                name === NO_PROJECT ? icon('folder', 'lead') : projectDot(state.prefs.projectColors, name, 'lead')
+                name === NO_BOT ? '未绑定 Bot' : name,
+                !hiddenBots.includes(name),
+                icon('bot', 'lead')
               )
             )
             .join('')
@@ -200,7 +191,7 @@ export function filterPopover(state: UiState): string {
     (due) =>
       `<button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${state.prefs.due === due}" data-act="filter-due" data-value="${due}"><span class="tick">${state.prefs.due === due ? icon('check') : ''}</span>${icon('calendar', 'lead')}<span class="grow">${DUE_FILTER_LABELS[due]}</span></button>`
   ).join('')}`
-  return `<div class="popover filter-popover" role="menu">${projectGroup}${priorityGroup}${tagGroup}${dueGroup}</div>`
+  return `<div class="popover filter-popover" role="menu">${botGroup}${priorityGroup}${tagGroup}${dueGroup}</div>`
 }
 
 interface OpenListCounts {
@@ -224,27 +215,6 @@ function openCountsByList(todos: readonly Todo[]): OpenListCounts {
 
 export function listsPopover(state: UiState, openCounts = openCountsByList(state.todos)): string {
   const current = currentList(state.prefs)
-  const choices = projectChoices(state)
-  const projectNow = (list: TodoList) => {
-    const guess = guessListProject(list, choices)
-    return list.project === undefined ? (guess ? `${guess} (from the name)` : 'the last one used') : list.project || 'none: the last one used'
-  }
-  const picking = state.prefs.lists.find((list) => list.id === state.pickingListProject)
-  if (picking) {
-    const guess = guessListProject(picking, choices)
-    const radio = (value: string, label: string, on: boolean, sub = '') =>
-      `<button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${on}" data-act="list-project-pick" data-value="${e(value)}"><span class="tick">${on ? icon('check') : ''}</span><span class="grow ${sub ? 'menu-two' : 'truncate'}">${sub ? `<span>${e(label)}</span><span class="menu-sub truncate">${e(sub)}</span>` : e(label)}</span></button>`
-    const names = picking.project && !choices.includes(picking.project) ? [...choices, picking.project] : choices
-    return `<div class="popover lists-popover" role="menu" aria-label="Default project">
-      <div class="menu-head"><span class="menu-title">New to-dos in "${e(picking.title)}" start with</span></div>
-      ${radio(LIST_PROJECT_AUTO, 'Match the list name', picking.project === undefined, guess ?? 'No project matches; the last one used')}
-      ${radio(LIST_PROJECT_NONE, 'None', picking.project === NO_PROJECT, 'The last one used')}
-      <div class="menu-rule"></div>
-      ${names.map((name) => radio(PROJECT_PREFIX + name, name, picking.project === name)).join('')}
-      <div class="menu-rule"></div>
-      <button class="menu-item" type="button" role="menuitem" data-act="list-project-cancel">${icon('undo', 'lead')}<span class="grow">Back</span></button>
-    </div>`
-  }
   const all = (id: string) => state.todos.filter((todo) => (todo.list ?? DEFAULT_LIST) === id).length
   const shown = (id: string) => !state.allLists && id === current.id
   const allLists =
@@ -265,7 +235,6 @@ export function listsPopover(state: UiState, openCounts = openCountsByList(state
         <button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${shown(list.id)}" data-act="list-pick" data-value="${e(list.id)}"><span class="tick">${shown(list.id) ? icon('check') : ''}</span><span class="grow truncate">${title}</span><span class="count">${openCounts.byList.get(list.id) ?? 0}</span></button>
         <span class="list-row-actions">
           ${iconButton('list-rename', 'edit', `Rename "${list.title}"`, `data-value="${e(list.id)}"`)}
-          ${iconButton('list-project-edit', 'folder', `Default project of "${list.title}": ${projectNow(list)}`, `data-value="${e(list.id)}"`)}
           ${list.id === DEFAULT_LIST ? '' : iconButton('list-delete', 'trash', `Delete "${list.title}"`, `data-value="${e(list.id)}"`)}
         </span>
       </div>`
@@ -309,9 +278,9 @@ function progressBar(progress: Progress): string {
   const words = (part: (typeof PROGRESS_PARTS)[number]) =>
     `${progress[part.key]} ${part.key === 'needsYou' && progress.needsYou === 1 ? 'needs you' : part.label}`
   const percent = Math.round((progress.done / progress.total) * 100)
-  const summary = `${progress.done} of ${progress.total} done, ${percent}%: ${parts.map(words).join(', ')}`
+  const summaryText = `${progress.done} of ${progress.total} done, ${percent}%: ${parts.map(words).join(', ')}`
   return `<div class="list-progress">
-    <div class="progress-track" role="img" aria-label="${e(summary)}">${parts
+    <div class="progress-track" role="img" aria-label="${e(summaryText)}">${parts
       .map((part) => `<span class="progress-part part-${part.key}" style="flex-grow:${progress[part.key]}" data-tip="${e(words(part))}"></span>`)
       .join('')}</div>
     <div class="progress-legend" aria-hidden="true"><span class="legend-item"><span class="legend-dot part-done"></span>${progress.done} of ${progress.total} done · ${percent}%</span><span class="grow"></span>${parts
@@ -368,7 +337,7 @@ export function header(state: UiState, now: number): string {
       }
       <div class="subtitle">${subtitle}</div>
     </div>
-    ${iconButton('bot-refresh', 'refresh', state.botItemsLoading ? 'Refreshing Bot Items…' : 'Refresh Bot Items', state.botItemsLoading ? 'disabled' : '', state.botItemsLoading ? 'spin' : '')}
+    ${iconButton('bot-refresh', 'refresh', state.botItemsLoading ? 'Refreshing Bots…' : 'Refresh Bots & Items', state.botItemsLoading ? 'disabled' : '', state.botItemsLoading ? 'spin' : '')}
     ${iconButton('search-toggle', 'search', state.searching ? 'Close search' : 'Search', `aria-expanded="${state.searching}"`)}
     <div class="anchor">
       ${iconButton('filter-toggle', 'filter', filtered ? 'Filter (active)' : 'Filter', `aria-expanded="${filterOpen}" ${filtered ? 'data-on="true"' : ''}`)}
@@ -458,7 +427,7 @@ function botItemPicker(
         </div>`
       : ''
 
-  const { open, closed, visible } = filterBotItems(state.botItems, bind)
+  const { closed, visible } = filterBotItems(state.botItems, bind)
   let body = ''
   if (state.botItemsLoading && !state.botItemsLoaded) {
     body = '<div class="muted bind-empty">Loading local Bot Items…</div>'
@@ -469,7 +438,7 @@ function botItemPicker(
       bind.query.trim()
         ? 'No Bot Item matches your search.'
         : closed.length > 0
-          ? `No open items.${closed.length > 0 ? ` ${closed.length} closed.` : ''}`
+          ? `No open items. ${closed.length} closed.`
           : 'No items for this bot.'
     }</div>`
   } else {
@@ -491,7 +460,7 @@ function botItemPicker(
   const closedToggle =
     !bind.query.trim() && closed.length > 0
       ? `<button class="text-button bind-closed-toggle" type="button" data-act="${toggleClosedAct}" ${scopeAttr}>${
-          bind.showClosed ? `Hide closed (${closed.length})` : `Show closed (${closed.length})${open.length === 0 ? '' : ''}`
+          bind.showClosed ? `Hide closed (${closed.length})` : `Show closed (${closed.length})`
         }</button>`
       : ''
 
@@ -511,32 +480,30 @@ function botItemPicker(
 
 // --- the task form -------------------------------------------------------------------------
 
-const OTHER = 'other'
-export const NO_PROJECT_CHOICE = 'none'
-export const PROJECT_PREFIX = 'p:'
-export const LIST_PROJECT_AUTO = 'auto'
-export const LIST_PROJECT_NONE = 'none'
+export const NO_BOT_CHOICE = 'none'
+export const BOT_PREFIX = 'b:'
 
 function picker(
   state: UiState,
-  field: 'project' | 'priority' | 'list',
+  field: 'bot' | 'priority' | 'list',
   scope: 'add' | 'edit',
   current: { lead: string; label: string },
-  choices: { value: string; lead: string; label: string; selected: boolean }[]
+  choices: { value: string; lead: string; label: string; selected: boolean }[],
+  emptyHint = ''
 ): string {
   const open = state.picker?.field === field && state.picker.scope === scope
-  const name = field === 'project' ? 'Project' : field === 'list' ? 'List' : 'Priority'
-  const list = open
+  const name = field === 'bot' ? '绑定 Bot' : field === 'list' ? 'List' : 'Priority'
+  const listHtml = open
     ? `<div class="popover picker-popover" role="listbox" aria-label="${name}">${choices
         .map(
           (choice) =>
             `<button class="menu-item check-item" type="button" role="option" aria-selected="${choice.selected}" data-act="pick-${field}" data-scope="${scope}" data-value="${e(choice.value)}"><span class="tick">${choice.selected ? icon('check') : ''}</span>${choice.lead}<span class="grow truncate">${e(choice.label)}</span></button>`
         )
-        .join('')}</div>`
+        .join('')}${emptyHint ? `<div class="picker-hint muted">${e(emptyHint)}</div>` : ''}</div>`
     : ''
   return `<div class="picker anchor grow">
       <button class="field select picker-button" type="button" data-act="picker-toggle" data-value="${field}" data-scope="${scope}" aria-haspopup="listbox" aria-expanded="${open}" aria-label="${name}: ${e(current.label)}">${current.lead}<span class="grow truncate">${e(current.label)}</span>${icon('chevron', 'caret')}</button>
-      ${list}
+      ${listHtml}
     </div>`
 }
 
@@ -544,10 +511,7 @@ const TEXT_PLACEHOLDER =
   'Title, e.g. Fix the login redirect&#10;Details or a checklist. Type / for formatting.'
 
 export function taskForm(state: UiState, form: TaskForm, scope: 'add' | 'edit'): string {
-  const choices = projectChoices(state)
-  const names = form.project && !choices.includes(form.project) ? [...choices, form.project] : choices
   const ready = form.text.trim().length > 0
-  const colors = state.prefs.projectColors
   const body = form.preview
     ? `<div class="preview md">${form.text.trim() ? renderMarkdown(form.text, { readOnly: true }) : '<span class="muted">Nothing to preview.</span>'}</div>`
     : `<textarea class="field textarea" rows="3" data-input="text" data-scope="${scope}" placeholder="${TEXT_PLACEHOLDER}" aria-label="${scope === 'add' ? 'New to-do' : 'Edit to-do'}">${e(form.text)}</textarea>`
@@ -560,9 +524,11 @@ export function taskForm(state: UiState, form: TaskForm, scope: 'add' | 'edit'):
           'list',
           scope,
           { lead: icon('list', 'lead'), label: into.title },
-          state.prefs.lists.map((list) => ({ value: list.id, lead: icon('list', 'lead'), label: list.title, selected: list.id === into.id }))
+          state.prefs.lists.map((item) => ({ value: item.id, lead: icon('list', 'lead'), label: item.title, selected: item.id === into.id }))
         )}</div>`
       : ''
+  const bots = botChoicesWithCurrent(state.availableBots, form.bot)
+  const currentBotKey = form.bot ? botOptionKey(form.bot).toLowerCase() : ''
   const bindOpen = state.formBind?.scope === scope
   const formBotBar = form.botItem
     ? `<div class="form-bot-row">
@@ -581,23 +547,22 @@ export function taskForm(state: UiState, form: TaskForm, scope: 'add' | 'edit'):
     <div class="form-row">
       ${picker(
         state,
-        'project',
+        'bot',
         scope,
-        form.custom
-          ? { lead: icon('plus', 'lead'), label: 'Other name…' }
-          : form.project === NO_PROJECT
-            ? { lead: icon('folder', 'lead'), label: 'No project' }
-            : { lead: projectDot(colors, form.project, 'lead'), label: form.project },
+        { lead: icon('bot', 'lead'), label: form.bot ? botDisplayLabel(form.bot) : '暂不绑定' },
         [
-          { value: NO_PROJECT_CHOICE, lead: icon('folder', 'lead'), label: 'No project', selected: !form.custom && form.project === NO_PROJECT },
-          ...names.map((name) => ({
-            value: PROJECT_PREFIX + name,
-            lead: projectDot(colors, name, 'lead'),
-            label: name,
-            selected: !form.custom && form.project === name
-          })),
-          { value: OTHER, lead: icon('plus', 'lead'), label: 'Other name…', selected: form.custom }
-        ]
+          { value: NO_BOT_CHOICE, lead: icon('bot', 'lead'), label: '暂不绑定', selected: !form.bot },
+          ...bots.map((bot) => {
+            const key = botOptionKey(bot)
+            return {
+              value: BOT_PREFIX + key,
+              lead: icon('bot', 'lead'),
+              label: botDisplayLabel(bot),
+              selected: currentBotKey === key.toLowerCase()
+            }
+          })
+        ],
+        bots.length === 0 ? '暂无可用 Bot' : ''
       )}
       ${picker(
         state,
@@ -620,7 +585,6 @@ export function taskForm(state: UiState, form: TaskForm, scope: 'add' | 'edit'):
         <input class="field date${form.due ? '' : ' unset'}" type="date" data-input="due" data-scope="${scope}" aria-label="Due day" value="${e(form.due)}">
       </label>
     </div>
-    ${form.custom ? `<input class="field" data-input="customProject" data-scope="${scope}" placeholder="New project name, e.g. website" maxlength="60" aria-label="Project name" value="${e(form.customProject)}">` : ''}
     ${formBotBar}
     ${bindOpen && state.formBind ? botItemPicker(state, state.formBind.bind, form.botItem, { mode: 'form', scope }) : ''}
     <div class="form-actions">
@@ -645,8 +609,6 @@ export function slashMenu(commands: readonly SlashCommand[], active: number): st
     .join('')
 }
 
-export const OTHER_PROJECT = OTHER
-
 export function composer(state: UiState): string {
   return state.adding ? `<div class="composer">${taskForm(state, state.draft, 'add')}</div>` : ''
 }
@@ -654,7 +616,6 @@ export function composer(state: UiState): string {
 // --- task rows -----------------------------------------------------------------------------
 
 function menu(state: UiState, todo: Todo): string {
-  const jumpable = state.projects.some((project) => project.name === todo.project)
   const item = (act: string, name: IconName, label: string, className = '', extra = '') =>
     `<button class="menu-item ${className}" type="button" role="menuitem" data-act="${act}" data-id="${e(todo.id)}" ${extra}>${icon(name, 'lead')}<span class="grow">${label}</span></button>`
   if (todo.archivedAt !== undefined) {
@@ -670,9 +631,7 @@ function menu(state: UiState, todo: Todo): string {
     ${binding ? item('unbind-item', 'close', 'Unbind Bot Item') : ''}
     <div class="menu-rule"></div>
     ${item('edit', 'edit', 'Edit')}
-    ${jumpable ? item('jump', 'external', 'Open project') : ''}
     ${item('card-color-pick', 'palette', 'Card color…')}
-    ${todo.project ? item('color-pick', 'palette', 'Project color…') : ''}
     <div class="menu-rule"></div>
     ${item('move-up', 'up', 'Move up')}
     ${item('move-down', 'down', 'Move down')}
@@ -680,21 +639,6 @@ function menu(state: UiState, todo: Todo): string {
     <div class="menu-rule"></div>
     ${item('archive', 'archive', 'Archive')}
     ${item('delete', 'trash', 'Delete', 'danger')}
-  </div>`
-}
-
-function colorSection(state: UiState, todo: Todo): string {
-  const project = todo.project ?? ''
-  const current = colorOf(state.prefs.projectColors, project)
-  const choices: ProjectColor[] = [...PROJECT_COLORS, NO_COLOR]
-  return `<div class="section">
-    <div class="section-title">Color for ${e(project)}</div>
-    <div class="swatches" role="radiogroup" aria-label="Color for ${e(project)}">${choices
-      .map(
-        (color) =>
-          `<button class="swatch" type="button" role="radio" aria-checked="${color === current}" data-act="project-color" data-id="${e(todo.id)}" data-value="${color}" title="${COLOR_LABELS[color]}" aria-label="${COLOR_LABELS[color]}"><span class="dot pc-${color}"></span></button>`
-      )
-      .join('')}</div>
   </div>`
 }
 
@@ -714,26 +658,10 @@ function moveSection(state: UiState, todo: Todo): string {
   return `<div class="section">
     <div class="section-title">Move to list</div>
     <div class="choices">${state.prefs.lists
-      .filter((list) => list.id !== own)
+      .filter((item) => item.id !== own)
       .map(
-        (list) =>
-          `<button class="choice" type="button" data-act="move-to" data-id="${e(todo.id)}" data-value="${e(list.id)}">${icon('list', 'lead')}<span class="grow truncate">${e(list.title)}</span></button>`
-      )
-      .join('')}</div>
-  </div>`
-}
-
-function jumpSection(state: UiState, todo: Todo): string {
-  const project = state.projects.find((candidate) => candidate.name === todo.project)
-  if (!project) {
-    return ''
-  }
-  return `<div class="section">
-    <div class="section-title">Open a workspace of ${e(project.name)}</div>
-    <div class="choices">${project.workspaces
-      .map(
-        (workspace) =>
-          `<button class="choice" type="button" data-act="open-workspace" data-value="${e(workspace.id)}">${icon(workspace.kind === 'worktree' ? 'branch' : 'folder', 'lead')}<span class="grow truncate">${e(workspaceLabel(workspace))}</span></button>`
+        (item) =>
+          `<button class="choice" type="button" data-act="move-to" data-id="${e(todo.id)}" data-value="${e(item.id)}">${icon('list', 'lead')}<span class="grow truncate">${e(item.title)}</span></button>`
       )
       .join('')}</div>
   </div>`
@@ -744,6 +672,50 @@ function deleteSection(todo: Todo): string {
     <span class="grow">Delete this to-do?</span>
     <button class="button ghost" type="button" data-act="row-close">Keep</button>
     <button class="button danger" type="button" data-act="delete-yes" data-id="${e(todo.id)}">Delete</button>
+  </div>`
+}
+
+function sendBubble(state: UiState, todo: Todo, send: SendState): string {
+  const choices = botChoicesWithCurrent(state.availableBots, send.bot ?? todo.bot)
+  const selectedKey = send.bot ? botOptionKey(send.bot).toLowerCase() : ''
+
+  const targetSection =
+    !send.picking && send.bot
+      ? `<div class="send-bubble-head">
+          <span class="send-target-locked grow">
+            <span class="muted">发给</span>
+            <span class="send-bot-pill">${icon('bot')}<span class="truncate">${e(botDisplayLabel(send.bot))}</span></span>
+          </span>
+          <button class="text-button" type="button" data-act="send-switch-bot" data-id="${e(todo.id)}" ${send.sending ? 'disabled' : ''}>临时换人</button>
+          ${iconButton('row-close', 'close', '关闭')}
+        </div>`
+      : `<div class="send-bubble-head">
+          <span class="section-title grow">选择目标 Bot</span>
+          ${iconButton('bot-refresh', 'refresh', '刷新 Bot 列表', state.botItemsLoading ? 'disabled' : '', state.botItemsLoading ? 'spin' : '')}
+          ${iconButton('row-close', 'close', '关闭')}
+        </div>
+        ${
+          choices.length === 0
+            ? '<div class="muted send-empty">暂无可用 Bot，请检查 Orca 状态后刷新。</div>'
+            : `<div class="send-bot-list" role="radiogroup" aria-label="选择目标 Bot">${choices
+                .map((bot) => {
+                  const key = botOptionKey(bot)
+                  const active = key.toLowerCase() === selectedKey
+                  return `<button class="bot-pill send-bot-opt${active ? ' active' : ''}" type="button" role="radio" aria-checked="${active}" data-act="send-pick-bot" data-id="${e(todo.id)}" data-value="${e(key)}" ${send.sending ? 'disabled' : ''}>${icon('bot')}<span class="truncate">${e(botDisplayLabel(bot))}</span></button>`
+                })
+                .join('')}</div>`
+        }`
+
+  return `<div class="section send-bubble" data-id="${e(todo.id)}">
+    ${targetSection}
+    <input class="field send-note-input" type="text" data-input="send-note" data-id="${e(todo.id)}" value="${e(send.note)}" placeholder="补充说明（可选，直接回车发送）" aria-label="补充说明" autocomplete="off" ${send.sending ? 'disabled' : ''}>
+    <div class="send-bubble-foot">
+      <label class="send-open-check">
+        <input type="checkbox" data-input="send-open-after" data-id="${e(todo.id)}"${send.openAfterSend ? ' checked' : ''}${send.sending ? ' disabled' : ''}>
+        <span>发完立即跳到新聊天</span>
+      </label>
+      <button class="button primary send-submit" type="button" data-act="send-submit" data-id="${e(todo.id)}" ${!send.bot || send.sending ? 'disabled' : ''}>${send.sending ? '发送中…' : '发送 ✈'}</button>
+    </div>
   </div>`
 }
 
@@ -774,6 +746,24 @@ function botItemStrip(todo: Todo): string {
       ${todo.archivedAt === undefined ? `<button class="bot-unbind" type="button" data-act="unbind-item" data-id="${e(todo.id)}" title="Unbind ${e(binding.botName)} #${binding.itemNumber}" aria-label="Unbind ${e(binding.botName)} #${binding.itemNumber}">${icon('close')}</button>` : ''}
     </div>
     ${summaryHtml}
+  </div>`
+}
+
+function botChatStrip(todo: Todo): string {
+  const chat = todo.botChat
+  if (!chat) {
+    return ''
+  }
+  const label = chat.server ? `${chat.botName} (${chat.server}) · 新聊天` : `${chat.botName} · 新聊天`
+  const tip = chat.server
+    ? `远程 Bot ${chat.botName}（${chat.server}）新聊天`
+    : `打开 ${chat.botName} 的新聊天${chat.title ? `：${chat.title}` : ''}`
+  return `<div class="bot-chat-strip">
+    <button class="bot-chat-link" type="button" data-act="open-bot-chat" data-id="${e(todo.id)}" title="${e(tip)}" aria-label="${e(tip)}">
+      ${icon('chat')}
+      <span class="bot-chat-label truncate">${e(label)}</span>
+      <span class="bot-chat-arrow" aria-hidden="true">↗</span>
+    </button>
   </div>`
 }
 
@@ -810,7 +800,9 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
     progress.total > 0
       ? `<span class="meta-item progress" title="${progress.done} of ${progress.total} done"><span class="bar"><span style="width:${Math.round((progress.done / progress.total) * 100)}%"></span></span>${progress.done}/${progress.total}</span>`
       : '',
-    todo.project ? `<span class="meta-item project">${projectDot(state.prefs.projectColors, todo.project)}<span class="truncate">${e(todo.project)}</span></span>` : '',
+    todo.bot
+      ? `<span class="meta-item bot-chip" title="绑定 Bot：${e(botDisplayLabel(todo.bot))}">${icon('bot')}<span class="truncate">${e(todo.bot.name)}${todo.bot.server ? `<span class="bot-server"> · ${e(todo.bot.server)}</span>` : ''}</span></span>`
+      : '',
     ...(todo.tags ?? []).map((tag) => `<button class="chip" type="button" data-act="tag" data-value="${e(tag)}" title="Show only #${e(tag)}">#${e(tag)}</button>`),
     ...linksOf(todo.text).map(
       (link) =>
@@ -822,29 +814,28 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
       : ''
   ].join('')
   const below =
-    action?.kind === 'bind'
-      ? botItemPicker(state, action.bind, todo.botItem, { mode: 'row', id: todo.id })
-      : action?.kind === 'jump'
-        ? jumpSection(state, todo)
+    action?.kind === 'send'
+      ? sendBubble(state, todo, action.send)
+      : action?.kind === 'bind'
+        ? botItemPicker(state, action.bind, todo.botItem, { mode: 'row', id: todo.id })
         : action?.kind === 'move'
           ? moveSection(state, todo)
-          : action?.kind === 'color'
-            ? colorSection(state, todo)
-            : action?.kind === 'card-color'
-              ? cardColorSection(todo)
-              : action?.kind === 'delete'
-                ? deleteSection(todo)
-                : ''
+          : action?.kind === 'card-color'
+            ? cardColorSection(todo)
+            : action?.kind === 'delete'
+              ? deleteSection(todo)
+              : ''
   const long = isLong(todo.text)
   const folded = long && !state.expanded.includes(todo.id)
   const classes = ['row', `priority-${priority}`, todo.color ? `cc-${todo.color}` : '', todo.done ? 'done' : '', archived ? 'archived' : '', action ? 'active' : '']
     .filter(Boolean)
     .join(' ')
+  const sendLabel = todo.bot ? `发给 ${todo.bot.name} ✈` : '发给 Bot ✈'
   return `<li class="${classes}" data-id="${e(todo.id)}">
     ${archived ? '<span class="grip-space"></span>' : `<span class="grip" draggable="true" role="button" tabindex="0" data-drag="${e(todo.id)}" title="Drag to re-order (or focus and press ↑ ↓)" aria-label="Re-order &quot;${e(title)}&quot;: drag, or press the up and down arrow keys">${icon('grip')}</span>`}
     <div class="row-main">
       <div class="row-actions anchor">
-        ${archived ? '' : iconButton('bind', 'bot', todo.botItem ? `Change Bot Item (${todo.botItem.botName} #${todo.botItem.itemNumber})` : `Bind "${title}" to a Bot Item`, `data-id="${e(todo.id)}" aria-expanded="${action?.kind === 'bind'}"`)}
+        ${archived ? '' : `<button class="send-trigger${action?.kind === 'send' ? ' active' : ''}" type="button" data-act="send-toggle" data-id="${e(todo.id)}" aria-expanded="${action?.kind === 'send'}" title="${e(sendLabel)}"><span class="truncate">${e(sendLabel)}</span></button>`}
         ${archived ? '' : iconButton('done', todo.done ? 'undo' : 'check', `${todo.done ? 'Reopen' : 'Mark done'} "${title}"`, `data-id="${e(todo.id)}"`)}
         ${iconButton('menu', 'more', `Actions for "${title}"`, `data-id="${e(todo.id)}" aria-expanded="${action?.kind === 'menu'}"`)}
         ${action?.kind === 'menu' ? menu(state, todo) : ''}
@@ -852,6 +843,7 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
       <div class="md${folded ? ' folded' : ''}">${renderMarkdown(todo.text, { boxId: todo.id, readOnly: archived })}</div>
       ${long ? `<button class="text-button fold-toggle" type="button" data-act="fold" data-id="${e(todo.id)}">${folded ? 'Show more' : 'Show less'}</button>` : ''}
       ${botItemStrip(todo)}
+      ${botChatStrip(todo)}
       <div class="meta">${meta}</div>
     </div>
     ${below}

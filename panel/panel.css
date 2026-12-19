@@ -1,4 +1,4 @@
-/* Simple Todo's panel. Colours come from Orca's theme variables, so it follows the active theme
+/* Focus Todo's panel. Colours come from Orca's theme variables, so it follows the active theme
    and light/dark switches; the type is Geist, the font Orca's own interface uses. */
 
 @font-face {
@@ -126,7 +126,7 @@ button:disabled {
 }
 
 /* The list's progress, across the header: done, working, waiting on the person, open. The
-   colors are those of the cards' agent states; the legend says each part in words. */
+   colors reflect the cards' Bot Item states; the legend says each part in words. */
 .list-progress {
   flex: 1 1 100%;
   min-width: 0;
@@ -483,26 +483,6 @@ button:disabled {
   color: inherit;
 }
 
-/* The agent button's popup: running agents to pick, then a new one to start. */
-.send-popover {
-  width: min(280px, calc(100vw - 16px));
-}
-
-.agent-item:hover:disabled {
-  background: none;
-}
-
-.send-note {
-  padding: 4px 8px 6px;
-  font-size: 12px;
-}
-
-.send-new {
-  display: grid;
-  gap: 6px;
-  padding: 2px 4px 4px;
-}
-
 .tick {
   display: grid;
   place-items: center;
@@ -762,7 +742,7 @@ button:disabled {
 .picker-popover {
   left: 0;
   right: auto;
-  width: max(100%, 190px);
+  width: max(100%, 230px);
 }
 
 .picker-popover .dot.lead {
@@ -989,7 +969,7 @@ button:disabled {
 }
 
 /* Floated at the top right: the title wraps around the buttons, and what comes under it (the
-   details, the agent's report, the rest of the text) has the card's whole width. */
+   details, the Bot Item card, the chat backlink, the rest of the text) has the card's whole width. */
 .row-actions {
   float: right;
   gap: 0;
@@ -1039,9 +1019,9 @@ button:disabled {
   height: 12px;
 }
 
-/* A project's color: the dot carries it, the name beside it stays in the text color. Each hue
-   has a shade for each theme, checked for contrast on the cards and for telling apart, in
-   normal and colour-blind vision (see core/projectColors.ts for the order they are given in). */
+/* Card tint palette: the swatch dot carries it and tinted cards mix it into their surface.
+   Each hue has a shade for each theme, checked for contrast on the cards and for telling apart,
+   in normal and colour-blind vision (see core/palette.ts). */
 .dot[class*='pc-'] {
   display: inline-block;
   background: var(--pc);
@@ -1061,7 +1041,6 @@ button:disabled {
 .cc-green { --pc: #0aac23; }
 .pc-violet,
 .cc-violet { --pc: #9887ef; }
-.pc-gray { --pc: color-mix(in srgb, var(--orca-foreground) 38%, transparent); }
 
 html.light .pc-blue,
 html.light .cc-blue { --pc: #257de0; }
@@ -1097,10 +1076,6 @@ html.light .cc-violet { --pc: #6a4ce2; }
   display: inline-block;
   background: var(--surface-strong);
   box-shadow: inset 0 0 0 1.5px var(--edge-strong);
-}
-
-.meta-item.project .dot {
-  margin: 0 1px;
 }
 
 .check-item .dot.lead {
@@ -1150,7 +1125,7 @@ html.light .cc-violet { --pc: #6a4ce2; }
   color: var(--orca-foreground);
 }
 
-/* The agent and the address act on a click, and look like the rest of the line until pointed at. */
+/* Interactive metadata items (category chip, address) act on a click, and look like the rest of the line until pointed at. */
 button.meta-item {
   color: inherit;
   border-radius: 4px;
@@ -1496,7 +1471,7 @@ button.meta-item:hover {
   background: var(--urgent);
 }
 
-/* --- tags, due days, progress, agents ------------------------------------------------------ */
+/* --- tags, due days, progress --------------------------------------------------------------- */
 
 .input-wrap {
   position: relative;
@@ -1579,75 +1554,6 @@ button.meta-item:hover {
   height: 100%;
   border-radius: 2px;
   background: #30a46c;
-}
-
-.agent-state {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--subtle-strong);
-  font-size: 10.5px;
-  line-height: 16px;
-}
-
-.agent-working .agent-state {
-  background: color-mix(in srgb, var(--medium) 22%, transparent);
-  color: var(--medium);
-}
-
-.agent-blocked .agent-state {
-  background: color-mix(in srgb, var(--high) 22%, transparent);
-  color: var(--high);
-}
-
-.agent-done .agent-state {
-  background: color-mix(in srgb, #30a46c 22%, transparent);
-  color: #30a46c;
-}
-
-/* Stopped without saying it is done: the person should look. */
-.agent-failed .agent-state {
-  background: color-mix(in srgb, var(--urgent) 20%, transparent);
-  color: var(--urgent);
-}
-
-.agent-stopped .agent-state {
-  background: var(--subtle-strong);
-  color: var(--dim);
-}
-
-.agent-review .agent-state {
-  background: color-mix(in srgb, var(--orca-foreground) 14%, transparent);
-  color: var(--orca-foreground);
-}
-
-/* The agent's own line about the to-do: what it did, or what it needs. */
-.agent-report {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--dim);
-  overflow-wrap: anywhere;
-}
-
-.agent-report .icon {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  margin-top: 2px;
-}
-
-.report-done .icon {
-  color: #30a46c;
-}
-
-.report-stuck {
-  color: var(--orca-foreground);
-}
-
-.report-stuck .icon {
-  color: var(--high);
 }
 
 /* --- Bot Item binding card, badges & picker ------------------------------------------------ */
@@ -2193,4 +2099,205 @@ body.is-dragging .cat-pill[data-drop-list] {
   background: var(--subtle-strong);
   font-size: 10.5px;
   line-height: 16px;
+}
+
+/* --- Bot binding badge, Scheme B quick send button, dispatch bubble & botChat backlink ------ */
+
+.picker-hint {
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.send-trigger {
+  display: inline-flex;
+  align-items: center;
+  max-width: 112px;
+  height: 22px;
+  padding: 0 7px;
+  margin-right: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--orca-background);
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.78;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s,
+    opacity 0.12s;
+}
+
+.row:hover .send-trigger,
+.row.active .send-trigger,
+.send-trigger:focus-visible,
+.send-trigger.active {
+  opacity: 1;
+}
+
+.send-trigger:hover,
+.send-trigger.active {
+  border-color: var(--orca-ring);
+  background: var(--subtle-strong);
+  color: var(--orca-foreground);
+}
+
+.meta-item.bot-chip {
+  padding: 0 6px 0 5px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--orca-foreground);
+  font-weight: 500;
+  line-height: 17px;
+}
+
+.meta-item.bot-chip .icon {
+  color: var(--dim);
+}
+
+.meta-item.bot-chip .bot-server {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.bot-chat-strip {
+  margin-top: 6px;
+}
+
+.bot-chat-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 3px 9px 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--medium) 38%, var(--edge));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--medium) 10%, var(--surface));
+  color: var(--orca-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.bot-chat-link:hover,
+.bot-chat-link:focus-visible {
+  border-color: var(--medium);
+  background: color-mix(in srgb, var(--medium) 18%, var(--surface));
+}
+
+.bot-chat-link .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--medium);
+}
+
+.bot-chat-arrow {
+  flex: none;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.send-bubble {
+  gap: 7px;
+  padding: 10px 0 2px;
+}
+
+.send-bubble-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.send-target-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.send-bot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--edge-strong);
+  border-radius: 999px;
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.send-bot-pill .icon,
+.send-bot-opt .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--dim);
+}
+
+.send-bot-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.send-bot-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.send-empty {
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.send-note-input {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.send-bubble-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.send-open-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.send-open-check input {
+  margin: 0;
+  accent-color: var(--orca-primary);
+  cursor: pointer;
+}
+
+.send-submit {
+  flex: none;
 }

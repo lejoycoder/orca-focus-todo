@@ -160,6 +160,11 @@ export async function withStoreLock<T>(dir: string, run: () => Promise<T>, optio
         await mkdir(dir, { recursive: true })
         continue
       }
+      if (code === 'EPERM' && Date.now() < deadline) {
+        // Windows NTFS returns EPERM (STATUS_DELETE_PENDING) when open('wx') races an unlink.
+        await sleep(10 + Math.floor(Math.random() * 25))
+        continue
+      }
       if (code !== 'EEXIST') {
         throw error
       }

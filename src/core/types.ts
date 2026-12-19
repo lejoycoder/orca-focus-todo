@@ -42,6 +42,34 @@ export interface BotItemBinding {
   autoTicked?: boolean
 }
 
+/** A target Bot bound to a to-do at creation/edit time (local or paired remote bot). */
+export interface BotBinding {
+  /** Bot display name (e.g. `小星`, `CEO`, `副机管家`). */
+  name: string
+  /** Stable Orca bot ID, when known. */
+  id?: string
+  /** Paired remote server identifier (e.g. `office-laptop`), absent for local bots. */
+  server?: string
+}
+
+/** A Bot chat created by one-click send (Scheme B), kept as a clickable backlink on the to-do. */
+export interface BotChatLink {
+  /** Bot name that received the message. */
+  botName: string
+  /** Stable Orca bot ID, when known. */
+  botId?: string
+  /** Newly created Orca chat ID for direct jump, when resolved. */
+  chatId?: string
+  /** Chat title, when known. */
+  title?: string
+  /** Timestamp (ms) when the task was sent to the Bot. */
+  sentAt: number
+  /** Paired remote server identifier when sent to a remote Bot. */
+  server?: string
+  /** Orca orchestration message ID returned by `orca orchestration send`. */
+  messageId?: string
+}
+
 export interface Todo {
   id: string
   /** A short address such as `WEB-12`, given once and kept: its project's prefix and a number. */
@@ -50,8 +78,12 @@ export interface Todo {
   text: string
   done: boolean
   createdAt: number
-  /** The project this task is tagged with: an Orca project's name, or any name typed by hand. */
+  /** Legacy project tag preserved for backward compatibility with older store.json files. */
   project?: string
+  /** Target Bot bound to this to-do (local or remote). */
+  bot?: BotBinding
+  /** Clickable new-chat backlink written back after Scheme B one-click send. */
+  botChat?: BotChatLink
   /** Absent means `none`. */
   priority?: Priority
   /** Free labels, without the `#`. */

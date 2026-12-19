@@ -1,7 +1,18 @@
 import { assert, test } from 'orca/testing'
 import type { Todo } from '../core/types.ts'
 import type { OrcaCli } from './cli.ts'
-import { applyBotItems, fetchBotItems, parseBotItem, parseLocalBots, type BotItemInfo } from './botItems.ts'
+import {
+  applyBotItems,
+  buildBotSendBody,
+  extractSendMeta,
+  fetchBotItems,
+  matchNewBotChat,
+  parseAvailableBots,
+  parseBotChats,
+  parseBotItem,
+  parseLocalBots,
+  type BotItemInfo
+} from './botItems.ts'
 
 const todo = (id: string, extra: Partial<Todo> = {}): Todo => ({
   id,
@@ -208,4 +219,120 @@ test('applyBotItems backfills botId and chatId onto legacy bound to-dos and sett
 
   const second = applyBotItems(first.todos, catalog, { autoTickOnItemDone: true, now: 200 })
   assert.equal(second.todos, first.todos)
+})
+
+test('parseAvailableBots returns local and remote bots with server metadata while parseLocalBots skips remote', () => {
+  const raw = {
+    bots: [
+      { id: 'b1', name: 'CEO', agent: 'antigravity', paused: false },
+      { id: 'b2', name: '副机管家', agent: 'pi', paused: false, server: { name: 'office-laptop', on: 'office-laptop' } },
+      { id: 'b3', name: 'LabBot', server: 'lab-pc' }
+    ]
+  }
+  assert.deepEqual(parseAvailableBots(raw), [
+    { id: 'b1', name: 'CEO', agent: 'antigravity', paused: false },
+    { id: 'b2', name: '副机管家', agent: 'pi', paused: false, server: 'office-laptop' },
+    { id: 'b3', name: 'LabBot', server: 'lab-pc' }
+  ])
+  assert.deepEqual(parseLocalBots(raw).map((b) => b.name), ['CEO'])
+})
+
+test('buildBotSendBody formats task, metadata, optional note, ref, and done command hint', () => {
+  const body = buildBotSendBody({
+    todo: {
+      id: 't-1',
+      ref: 'TODO-7',
+      text: '完成激光标定\n- [ ] 检查光路',
+      done: false,
+      createdAt: 1,
+      priority: 'high',
+      tags: ['laser', 'qa'],
+      due: '2026-12-31'
+    },
+    categoryTitle: '工作',
+    note: '优先查振镜温漂'
+  })
+  assert.ok(body.includes('完成激光标定'))
+  assert.ok(body.includes('工作'))
+  assert.ok(body.includes('#laser'))
+  assert.ok(body.includes('2026-12-31'))
+  assert.ok(body.includes('优先查振镜温漂'))
+  assert.ok(body.includes('TODO-7'))
+  assert.ok(body.includes('focus-todo done TODO-7'))
+})
+
+test('parseBotChats, extractSendMeta, and matchNewBotChat resolve new chats reliably', () => {
+  assert.deepEqual(extractSendMeta({ messageId: 'msg-1', next: 'wait' }), { messageId: 'msg-1' })
+  assert.deepEqual(extractSendMeta({ messageId: 'msg-2', chat: { id: 'c-direct', title: 'Direct' } }), {
+    messageId: 'msg-2',
+    chatId: 'c-direct',
+    title: 'Direct'
+  })
+
+  const chats = parseBotChats({
+    chats: [
+      { id: 'c-home', title: 'Home', lastActivityAt: 9999, home: true },
+      { id: 'c-old', title: 'Old chat', lastActivityAt: 100, home: false },
+      { id: 'c-other', title: 'Other new', lastActivityAt: 500, home: false },
+      {
+        id: 'c-match',
+        title: 'focus-todo: 完成激光标定',
+        lastActivityAt: 400,
+        lastAsked: '──── From: FOCUS-TODO (focus-todo) (handoff) ──── Subject: 完成激光标定 ...',
+        home: false
+      }
+    ]
+  })
+  const before = new Set(['c-home', 'c-old'])
+  // Title / Subject match beats higher lastActivityAt.
+  assert.equal(matchNewBotChat(chats, before, '完成激光标定')?.id, 'c-match')
+  // Falls back to latest lastActivityAt among newly added non-home chats when title does not match.
+  assert.equal(matchNewBotChat(chats, before, 'Unmatched subject')?.id, 'c-other')
+  // Never picks Home or pre-existing chats.
+  assert.equal(matchNewBotChat(chats.slice(0, 2), before, 'Home'), undefined)
+})
+
+test('matchNewBotChat refuses blind fallback when beforeIds is unavailable, requiring strong match and recent lastActivityAt', () => {
+  const sendStartedAt = 10_000
+  const chats = parseBotChats({
+    chats: [
+      { id: 'c-home', title: 'Home', lastActivityAt: 10_500, home: true },
+      { id: 'c-unrelated-recent', title: 'Other unrelated chat', lastActivityAt: 10_400, home: false },
+      {
+        id: 'c-old-same-subject',
+        title: 'focus-todo: 排查激光振镜漂移',
+        lastActivityAt: 8_500,
+        lastAsked: 'Subject: 排查激光振镜漂移',
+        home: false
+      }
+    ]
+  })
+
+  // Without reliable beforeIds, never fall back to the latest unrelated non-home chat, and reject stale subject matches.
+  assert.equal(matchNewBotChat(chats, undefined, '排查激光振镜漂移', { sendStartedAt }), undefined)
+
+  // A fresh strong match (within sendStartedAt - 1000) is accepted.
+  const withFreshMatch = [
+    ...chats,
+    {
+      id: 'c-fresh-match',
+      title: 'focus-todo: 排查激光振镜漂移',
+      lastActivityAt: 9_200,
+      home: false
+    }
+  ]
+  assert.equal(matchNewBotChat(withFreshMatch, undefined, '排查激光振镜漂移', { sendStartedAt })?.id, 'c-fresh-match')
+
+  // Summary / lastAsked strong match with recent timestamp is also accepted.
+  const withAskedMatch = [
+    ...chats,
+    {
+      id: 'c-asked-match',
+      title: 'New session',
+      lastAsked: '──── From: FOCUS-TODO (focus-todo) (handoff) ──── Subject: 排查激光振镜漂移',
+      lastActivityAt: 10_100,
+      home: false
+    }
+  ]
+  assert.equal(matchNewBotChat(withAskedMatch, undefined, '排查激光振镜漂移', { sendStartedAt })?.id, 'c-asked-match')
 })

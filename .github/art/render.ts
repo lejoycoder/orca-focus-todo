@@ -9,18 +9,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { composer, header, list, summary } from '../../src/ui/view.ts'
-import { NOW, SCENES, type Scene } from './scenes.ts'
+import { NOW, SCENES, type Scene, type SceneId } from './scenes.ts'
 import { THEMES, type Theme } from './themes.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const out = join(root, 'assets', 'screenshots')
-const work = mkdtempSync(join(tmpdir(), 'simple-todo-art-'))
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const WIDTH = 380
-const KINDS = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' }
-]
 
 const css = readFileSync(join(root, 'panel', 'panel.css'), 'utf8').replace(/url\('\.\/fonts\//g, `url('file://${join(root, 'panel', 'fonts')}/`)
 
@@ -48,7 +43,7 @@ function panelPage(scene: Scene, theme: Theme): string {
       <div id="header">${header(state, NOW)}</div>
       <div id="composer">${composer(state)}</div>
       <div id="summary">${summary(state, NOW)}</div>
-      <div id="list">${list(state, NOW, KINDS)}</div>
+      <div id="list">${list(state, NOW)}</div>
     </div></body></html>`
 }
 
@@ -71,10 +66,18 @@ function capture(page: string, file: string, width: number, height: number, scal
   )
 }
 
-function renderScene(scene: Scene, theme: Theme): string {
+function renderScene(work: string, scene: Scene, theme: Theme): string {
   const page = join(work, `${scene.id}-${theme.id}.html`)
   writeFileSync(page, panelPage(scene, theme))
   capture(page, join(out, `${scene.id}-${theme.id}.png`), WIDTH, scene.height, 2)
+  return page
+}
+
+function pageOf(pages: Partial<Record<SceneId, string>>, id: SceneId): string {
+  const page = pages[id]
+  if (!page) {
+    throw new Error(`Missing rendered page for scene "${id}"`)
+  }
   return page
 }
 
@@ -100,10 +103,10 @@ function stage(theme: Theme): string {
     .caption{position:absolute;font-size:17px;font-weight:500;color:${dark ? '#9d9da8' : '#5d606b'};letter-spacing:.01em}`
 }
 
-/** The cover: the plugin's name and what it does, beside a to-do being sent to an agent and agents reporting back. */
-function renderCover(pages: Record<string, string>): void {
+/** The cover: the plugin's name and what it does, beside Scheme B one-click Bot dispatch and live Bot Item/chat tracking. */
+export function coverHtml(pages: Partial<Record<SceneId, string>>): string {
   const icon = `file://${join(root, 'assets', 'icon.png')}`
-  const html = `<!doctype html><html><head><meta charset="utf-8"><style>${stage(THEMES[0])}
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${stage(THEMES[0])}
     .copy{position:absolute;left:110px;top:200px;width:560px}
     .copy img{width:112px;height:112px;border-radius:26px;box-shadow:0 14px 40px rgb(0 0 0 / .5)}
     h1{margin:34px 0 18px;font-size:84px;font-weight:700;letter-spacing:-.03em;line-height:1}
@@ -111,66 +114,92 @@ function renderCover(pages: Record<string, string>): void {
     .chips{display:flex;flex-wrap:wrap;gap:12px}
     .chips span{padding:9px 18px;border:1px solid #33333a;border-radius:999px;font-size:20px;color:#d6d6dc;background:rgb(255 255 255 / .03)}
   </style></head><body>
-    <div class="copy"><img src="${icon}" alt=""><h1>Simple Todo</h1>
-      <p>To-dos beside your work, handed to agents that report back.</p>
-      <div class="chips"><span>Send to agent</span><span>Reports back</span><span>Needs you</span><span>All lists</span><span>Local store &amp; CLI</span><span>Colors</span></div></div>
-    ${framed(pages.send, 560, 760, 150, '1 · Send a to-do to an agent')}
-    ${framed(pages.reports, 700, 1170, 200, '2 · It reports back, and the to-do is ticked')}
+    <div class="copy"><img src="${icon}" alt=""><h1>Focus Todo</h1>
+      <p>Personal to-dos beside your work, bound to Orca Bots with one-click new chats.</p>
+      <div class="chips"><span>Bind to Bot</span><span>One-click send</span><span>Bot Items</span><span>Needs you</span><span>Categories</span><span>Local store &amp; CLI</span></div></div>
+    ${framed(pageOf(pages, 'send'), 620, 760, 140, '1 · Send a to-do to its bound Bot in a new chat')}
+    ${framed(pageOf(pages, 'overview'), 740, 1170, 180, '2 · Track Bot Items, Needs you, and chat backlinks')}
   </body></html>`
+}
+
+function renderCover(work: string, pages: Partial<Record<SceneId, string>>): void {
   const page = join(work, 'cover.html')
-  writeFileSync(page, html)
+  writeFileSync(page, coverHtml(pages))
   capture(page, join(root, 'assets', 'cover.png'), 1600, 1000, 1)
 }
 
+export interface ShowcasePanel {
+  scene: SceneId
+  height: number
+  left: number
+  top: number
+  caption: string
+}
+
+export interface Showcase {
+  id: string
+  panels: readonly ShowcasePanel[]
+}
+
 /** The plugin page's pictures (at least 1280×800, so several panels side by side), in a theme. */
-const SHOWCASES = [
+export const SHOWCASES: readonly Showcase[] = [
   {
-    id: 'agents',
+    id: 'bots',
     panels: [
-      { scene: 'send', height: 560, left: 330, top: 190, caption: '1 · Send a to-do to an agent' },
-      { scene: 'reports', height: 700, left: 890, top: 150, caption: '2 · It reports back, and the to-do is ticked' }
+      { scene: 'send', height: 640, left: 330, top: 180, caption: '1 · Send a to-do to a Bot in a new chat' },
+      { scene: 'overview', height: 740, left: 890, top: 140, caption: '2 · Track Bot Items, Needs you, and chat backlinks' }
     ]
   },
   {
     id: 'panel',
     panels: [
-      { scene: 'overview', height: 860, left: 90, top: 90, caption: 'Needs you first, progress at a glance' },
-      { scene: 'add', height: 560, left: 610, top: 190, caption: 'Projects and priorities in color' },
+      { scene: 'overview', height: 860, left: 90, top: 90, caption: 'Needs you first, Bot badges and backlinks at a glance' },
+      { scene: 'add', height: 560, left: 610, top: 190, caption: 'Bind local or remote Bots and priorities' },
       { scene: 'colors', height: 620, left: 1130, top: 160, caption: 'Color a card' }
     ]
   },
   {
     id: 'lists',
     panels: [
-      { scene: 'lists-menu', height: 570, left: 330, top: 175, caption: 'Every list in one menu' },
-      { scene: 'all-lists', height: 700, left: 890, top: 150, caption: 'All lists, each to-do with its list' }
+      { scene: 'lists-menu', height: 570, left: 330, top: 175, caption: 'Categories and settings in one menu' },
+      { scene: 'all-lists', height: 760, left: 890, top: 120, caption: 'All categories grouped with Needs you pinned' }
     ]
   }
 ]
 
-function renderShowcases(theme: Theme, pages: Record<string, string>): void {
-  for (const showcase of SHOWCASES) {
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style>${stage(theme)}</style></head><body>
-      ${showcase.panels.map((panel) => framed(pages[panel.scene], panel.height, panel.left, panel.top, panel.caption)).join('')}
+export function showcaseHtml(showcase: Showcase, theme: Theme, pages: Partial<Record<SceneId, string>>): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${stage(theme)}</style></head><body>
+      ${showcase.panels.map((panel) => framed(pageOf(pages, panel.scene), panel.height, panel.left, panel.top, panel.caption)).join('')}
     </body></html>`
+}
+
+function renderShowcases(work: string, theme: Theme, pages: Partial<Record<SceneId, string>>): void {
+  for (const showcase of SHOWCASES) {
     const name = `showcase-${showcase.id}-${theme.id}`
     const page = join(work, `${name}.html`)
-    writeFileSync(page, html)
+    writeFileSync(page, showcaseHtml(showcase, theme, pages))
     capture(page, join(out, `${name}.png`), 1600, 1000, 1)
     console.log(`${name}.png`)
   }
 }
 
-mkdirSync(out, { recursive: true })
-const pagesByTheme: Record<string, Record<string, string>> = {}
-for (const theme of THEMES) {
-  const pages: Record<string, string> = {}
-  for (const scene of SCENES) {
-    pages[scene.id] = renderScene(scene, theme)
-    console.log(`${scene.id}-${theme.id}.png`)
+export function renderAll(): void {
+  const work = mkdtempSync(join(tmpdir(), 'focus-todo-art-'))
+  mkdirSync(out, { recursive: true })
+  const pagesByTheme: Record<string, Partial<Record<SceneId, string>>> = {}
+  for (const theme of THEMES) {
+    const pages: Partial<Record<SceneId, string>> = {}
+    for (const scene of SCENES) {
+      pages[scene.id] = renderScene(work, scene, theme)
+      console.log(`${scene.id}-${theme.id}.png`)
+    }
+    pagesByTheme[theme.id] = pages
+    renderShowcases(work, theme, pages)
   }
-  pagesByTheme[theme.id] = pages
-  renderShowcases(theme, pages)
+  renderCover(work, pagesByTheme.dark)
+  console.log('cover.png')
 }
-renderCover(pagesByTheme.dark)
-console.log('cover.png')
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  renderAll()
+}

@@ -1,8 +1,8 @@
 // The scenes the README and the plugin page show: each one the panel's state at a moment of use.
-// Made-up projects and agents, at a fixed time, so the pictures come out the same every time.
-import { DEFAULT_PREFS, EMPTY_FORM, initialState, startSend, withAgents, type UiState } from '../../src/ui/state.ts'
+// Made-up bots and tasks, at a fixed time, so the pictures come out the same every time.
+import { DEFAULT_PREFS, EMPTY_FORM, initialState, startSendBubble, type UiState } from '../../src/ui/state.ts'
 import type { Todo } from '../../src/core/types.ts'
-import type { AgentOption, OrcaProject } from '../../src/protocol.ts'
+import type { AvailableBot } from '../../src/worker/botItems.ts'
 
 /** 10:00 on a Monday, local time. */
 export const NOW = new Date(2026, 11, 7, 10, 0).getTime()
@@ -12,211 +12,185 @@ const days = (count: number) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
-const projects: OrcaProject[] = [
-  { name: 'api', workspaces: [{ id: 'api-main', kind: 'worktree', name: 'api', branch: 'main' }] },
-  { name: 'docs', workspaces: [{ id: 'docs-main', kind: 'worktree', name: 'docs', branch: 'main' }] },
-  {
-    name: 'web-app',
-    workspaces: [
-      { id: 'web-main', kind: 'worktree', name: 'web-app', branch: 'main' },
-      { id: 'web-login', kind: 'worktree', name: 'fix-login', branch: 'fix-login' }
-    ]
-  }
+const availableBots: AvailableBot[] = [
+  { id: 'b-ceo', name: 'CEO', agent: 'antigravity', paused: false },
+  { id: 'b-star', name: '小星', agent: 'antigravity', paused: false },
+  { id: 'b-shirley', name: 'Shirley', agent: 'antigravity', paused: false },
+  { id: 'b-remote', name: '副机管家', agent: 'pi', paused: false, server: 'office-laptop' }
 ]
-
-const agents: AgentOption[] = [
-  { terminalId: 't1', title: 'Billing dashboard', agent: 'claude', workspaceId: 'web-main' },
-  { terminalId: 't2', title: 'Fix the login redirect', agent: 'codex', workspaceId: 'web-login' },
-  { terminalId: 't3', title: 'Rate limits', agent: 'claude', workspaceId: 'api-main' }
-]
-
-const link = (title: string, extra: Partial<NonNullable<Todo['agent']>> = {}): NonNullable<Todo['agent']> => ({
-  terminalId: 't1',
-  title,
-  sentAt: minutes(30),
-  started: true,
-  ...extra
-})
 
 const work: Todo[] = [
   {
     id: 'billing',
-    ref: 'WA-12',
-    text: 'Ship the billing dashboard\n- [x] revenue tiles\n- [ ] invoice table\n- [ ] export to CSV',
+    ref: 'TODO-12',
+    text: '排查激光振镜温漂\n- [x] 采集上午温度日志\n- [ ] 复核补偿参数\n- [ ] 出验证报告',
     done: false,
     createdAt: minutes(42),
-    project: 'web-app',
+    bot: { name: '小星', id: 'b-star' },
     priority: 'urgent',
     due: days(0),
-    tags: ['release'],
-    agent: link('Claude Code', { state: 'working' })
-  },
-  {
-    id: 'flaky',
-    ref: 'WA-14',
-    text: 'Fix the flaky checkout test',
-    done: false,
-    createdAt: minutes(95),
-    project: 'web-app',
-    priority: 'high',
-    agent: link('Codex', { state: 'done', outcome: 'failure' })
+    tags: ['laser'],
+    botItem: {
+      botName: '小星',
+      itemNumber: 42,
+      uid: 'u-42',
+      status: 'in_progress',
+      title: '激光振镜温漂排查'
+    },
+    botChat: {
+      botName: '小星',
+      botId: 'b-star',
+      chatId: 'c-star-1',
+      title: 'focus-todo: 排查激光振镜温漂',
+      sentAt: minutes(15)
+    }
   },
   {
     id: 'keys',
-    ref: 'API-7',
-    text: 'Rotate the staging API keys',
+    ref: 'TODO-7',
+    text: '确认 PR #5 合并与本机插件重载',
     done: false,
     createdAt: minutes(180),
-    project: 'api',
-    priority: 'medium',
-    agent: link('Claude Code', { state: 'done', report: { kind: 'stuck', text: 'Needs the new key from the team secret store', at: minutes(4) } })
-  },
-  {
-    id: 'limits',
-    ref: 'API-5',
-    text: 'Rate-limit the public endpoints, as in acme/api#212',
-    done: false,
-    createdAt: minutes(300),
-    project: 'api',
-    priority: 'medium',
-    agent: link('Rate limits', { state: 'done' })
-  },
-  {
-    id: 'review',
-    ref: 'WA-9',
-    text: 'Review [the checkout PR](https://github.com/acme/web-app/pull/208) and resolve the last thread',
-    done: false,
-    createdAt: minutes(60 * 26),
-    project: 'web-app',
+    bot: { name: 'CEO', id: 'b-ceo' },
     priority: 'high',
-    due: days(-2),
-    tags: ['review']
+    botItem: {
+      botName: 'CEO',
+      itemNumber: 290,
+      uid: 'u-290',
+      status: 'needs_you',
+      title: 'Focus Todo Bot 绑定与一键发聊',
+      summary: '三层验收通过，是否批准合并？'
+    }
+  },
+  {
+    id: 'remote-qa',
+    ref: 'TODO-9',
+    text: '在副机跑一轮安装包静默回归',
+    done: false,
+    createdAt: minutes(60 * 6),
+    bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop' },
+    priority: 'medium',
+    due: days(1),
+    tags: ['qa'],
+    botChat: {
+      botName: '副机管家',
+      botId: 'b-remote',
+      server: 'office-laptop',
+      messageId: 'm-remote-1',
+      sentAt: minutes(35)
+    }
   },
   {
     id: 'notes',
-    ref: 'DOC-3',
-    text: 'Write the migration notes\n1. What changes for users\n2. Steps to upgrade',
+    ref: 'TODO-3',
+    text: '整理本周工作简报\n1. 已上线特性\n2. 下周风险点',
     done: false,
     createdAt: minutes(60 * 30),
-    project: 'docs',
+    bot: { name: 'Shirley', id: 'b-shirley' },
     priority: 'low',
-    tags: ['docs'],
+    tags: ['weekly'],
     color: 'violet'
   },
   {
-    id: 'vitest',
-    ref: 'WA-11',
-    text: 'Pin Vitest until the spy fix lands',
+    id: 'shipped',
+    ref: 'TODO-11',
+    text: '修复 Bot Item 点击热区与两段聚焦',
     done: true,
     doneAt: minutes(12),
     createdAt: minutes(60 * 3),
-    project: 'web-app',
-    agent: link('Claude Code', { state: 'done', report: { kind: 'done', text: 'Pinned vitest to 2.1.8 and noted why in package.json', at: minutes(12) } })
-  },
-  {
-    id: 'ids',
-    ref: 'API-4',
-    text: 'Add request ids to the logs',
-    done: true,
-    doneAt: minutes(25),
-    createdAt: minutes(60 * 5),
-    project: 'api',
-    agent: link('Claude Code', { state: 'done', report: { kind: 'done', text: 'Added an x-request-id middleware, with a test', at: minutes(25) } })
+    bot: { name: 'CEO', id: 'b-ceo' },
+    botItem: {
+      botName: 'CEO',
+      itemNumber: 282,
+      uid: 'u-282',
+      status: 'done',
+      title: 'Bot Item jump fix',
+      autoTicked: true
+    }
   }
 ]
 
 const prefs = {
   ...DEFAULT_PREFS,
-  lists: [{ id: 'default', title: 'Work' }],
-  projectColors: { 'web-app': 'blue', api: 'orange', docs: 'aqua' } as const
+  lists: [
+    { id: 'default', title: 'Focus Todo' },
+    { id: 'work', title: '工作' },
+    { id: 'life', title: '生活' }
+  ]
 }
 
-const base = (patch: Partial<UiState> = {}): UiState => ({ ...initialState(), todos: work, projects, prefs, ...patch })
+const base = (patch: Partial<UiState> = {}): UiState => ({
+  ...initialState(),
+  todos: work,
+  availableBots,
+  prefs,
+  ...patch
+})
+
+export type SceneId = 'overview' | 'send' | 'add' | 'colors' | 'lists-menu' | 'all-lists'
 
 export interface Scene {
-  id: string
+  id: SceneId
   /** What it shows, for the image's alt text and caption. */
   caption: string
   alt: string
   height: number
   state: UiState
-  /** A list in the menu shown as pointed at, so its rename, project and delete show. */
+  /** A list in the menu shown as pointed at, so its rename and delete show. */
   pointAt?: string
 }
 
-const reviewTodo = work.find((todo) => todo.id === 'review') as Todo
+const billingTodo = work.find((todo) => todo.id === 'billing') as Todo
 
-// Three lists, for the scenes of 0.3.0's list menu and All lists.
-const listed = {
-  ...prefs,
-  list: 'web',
-  lists: [
-    { id: 'default', title: 'Work' },
-    { id: 'web', title: 'Web App' },
-    { id: 'home', title: 'Personal' }
-  ]
-}
 const inLists: Todo[] = [
-  ...work
-    .filter((todo) => ['billing', 'review', 'flaky'].includes(todo.id))
-    .map((todo) => ({ ...todo, list: 'web' })),
-  ...work.filter((todo) => ['keys', 'notes'].includes(todo.id)),
-  { id: 'passport', ref: 'TODO-3', text: 'Renew the passport', done: false, createdAt: minutes(60 * 20), list: 'home', due: days(5) },
-  { id: 'dentist', ref: 'TODO-4', text: 'Book the dentist', done: false, createdAt: minutes(60 * 44), list: 'home', priority: 'low' }
+  ...work.filter((todo) => ['billing', 'keys', 'remote-qa'].includes(todo.id)).map((todo) => ({ ...todo, list: 'work' })),
+  ...work.filter((todo) => ['notes'].includes(todo.id)),
+  { id: 'passport', ref: 'TODO-15', text: '续签护照', done: false, createdAt: minutes(60 * 20), list: 'life', due: days(5) }
 ]
 
 export const SCENES: Scene[] = [
   {
     id: 'overview',
-    caption: 'To-dos and the agents on them',
-    alt: 'The Simple Todo panel: a progress bar, to-dos whose agent needs you first (one failed, one stuck, one to review), then a to-do an agent is working on, with project colors and addresses.',
+    caption: 'To-dos with bound Bots, Bot Items, and chat backlinks',
+    alt: 'The Focus Todo panel: Needs you pinned first, Bot badges, clickable Bot Item and Bot Chat backlink strips.',
     height: 900,
     state: base()
   },
   {
     id: 'send',
-    caption: 'Send a to-do to an agent',
-    alt: 'The agent button of a web-app to-do open: the agents running in web-app, and a new agent to start in a workspace of it.',
+    caption: 'One-click send to bound Bot (Scheme B)',
+    alt: 'The inline Scheme B send bubble open on a card bound to 小星: locked target Bot with 临时换人, note input, and open-after-send toggle.',
     height: 700,
-    // The to-do being sent first, in the order the person keeps, so its popup has room below.
     state: base({
-      todos: ['review', 'billing', 'notes', 'vitest'].map((id) => work.find((todo) => todo.id === id) as Todo),
+      todos: ['billing', 'remote-qa', 'notes'].map((id) => work.find((todo) => todo.id === id) as Todo),
       prefs: { ...prefs, sort: 'manual' },
-      row: { kind: 'send', id: 'review', send: withAgents(projects, startSend(projects, reviewTodo), agents, reviewTodo) }
-    })
-  },
-  {
-    id: 'reports',
-    caption: 'Agents report back',
-    alt: 'Done to-dos ticked by their agents, each with the line the agent reported, and a to-do whose agent is stuck, with what it needs.',
-    height: 700,
-    state: base({
-      todos: work.filter((todo) => ['vitest', 'ids', 'keys', 'billing'].includes(todo.id)),
-      prefs: { ...prefs, view: 'all' }
+      row: {
+        kind: 'send',
+        id: 'billing',
+        send: startSendBubble(billingTodo, availableBots, { sendOpenAfter: true })
+      }
     })
   },
   {
     id: 'add',
-    caption: 'Projects and priorities, in color',
-    alt: 'The form for a new to-do, its project picker open: each project with its color.',
+    caption: 'Bind a Bot when creating a to-do',
+    alt: 'The new to-do composer with its Bot picker open, listing local and remote Bots.',
     height: 560,
     state: base({
       adding: true,
-      draft: { ...EMPTY_FORM, text: 'Add a dark mode toggle to settings', project: 'web-app', priority: 'medium' },
-      picker: { field: 'project', scope: 'add' }
+      draft: { ...EMPTY_FORM, text: '跟进副机回归结果', bot: { name: '小星', id: 'b-star' }, priority: 'medium' },
+      picker: { field: 'bot', scope: 'add' }
     })
   },
   {
     id: 'colors',
     caption: 'Color a card',
-    alt: 'A violet card with its card color picker open, above cards tinted aqua and yellow.',
+    alt: 'A violet card with its card color picker open.',
     height: 620,
-    // The card being colored first, in the order the person keeps.
     state: base({
       todos: [
         work.find((todo) => todo.id === 'notes') as Todo,
-        { ...reviewTodo, color: 'aqua' },
-        { id: 'roadmap', ref: 'DOC-4', text: 'Draft the Q1 roadmap', done: false, createdAt: minutes(60 * 50), project: 'docs', priority: 'medium', color: 'yellow' }
+        { ...work[2], color: 'aqua' }
       ],
       prefs: { ...prefs, sort: 'manual' },
       row: { kind: 'card-color', id: 'notes' }
@@ -224,17 +198,17 @@ export const SCENES: Scene[] = [
   },
   {
     id: 'lists-menu',
-    caption: 'Every list in one menu',
-    alt: 'The list menu: All lists, each list with its rename, default project and delete, export and import, and auto-tick on Bot Item completion.',
+    caption: 'Categories and settings',
+    alt: 'The category menu: 全部, each category with rename and delete, export/import, and auto-tick on Bot Item completion.',
     height: 570,
-    pointAt: 'home',
-    state: base({ todos: inLists, prefs: listed, popover: 'lists' })
+    pointAt: 'life',
+    state: base({ todos: inLists, prefs, popover: 'lists' })
   },
   {
     id: 'all-lists',
-    caption: 'All lists',
-    alt: 'Every list\'s to-dos together, each card led by the list it is in.',
+    caption: 'All categories overview',
+    alt: 'All categories grouped together with Needs you pinned on top.',
     height: 760,
-    state: base({ todos: inLists, prefs: listed, allLists: true })
+    state: base({ todos: inLists, prefs, allLists: true })
   }
 ]
