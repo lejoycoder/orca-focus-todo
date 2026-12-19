@@ -179,31 +179,60 @@ export function extractSendMeta(raw: unknown): { messageId?: string; chatId?: st
   }
 }
 
+export interface MatchNewBotChatOptions {
+  /** Timestamp (ms) right before `orchestration send`; required for safe matching when `beforeIds` is unavailable. */
+  sendStartedAt?: number
+}
+
 /**
  * Matches the newly created Bot chat after `orchestration send --chat new`.
- * Priority 1: newly added non-home chat whose title or `lastAsked` matches the sent subject.
- * Priority 2: latest `lastActivityAt` newly added non-home chat.
+ * - When `beforeIds` is available: prefers a newly added non-home chat matching `subject` (title or `lastAsked`),
+ *   then falls back to the latest newly added non-home chat.
+ * - When `beforeIds` is unavailable (`undefined`, e.g. pre-send `bot chats` failed): requires BOTH a strong
+ *   subject match AND `lastActivityAt >= sendStartedAt - 1000`; never blindly falls back to an existing chat.
  */
 export function matchNewBotChat(
   chats: readonly BotChatSummary[],
-  beforeIds: ReadonlySet<string>,
-  subject: string
+  beforeIds: ReadonlySet<string> | undefined,
+  subject: string,
+  options: MatchNewBotChatOptions = {}
 ): BotChatSummary | undefined {
-  const candidates = chats.filter((chat) => chat.home !== true && !beforeIds.has(chat.id))
+  const candidates = chats.filter((chat) => chat.home !== true && (!beforeIds || !beforeIds.has(chat.id)))
   if (candidates.length === 0) {
     return undefined
   }
   const needle = subject.trim().toLowerCase()
   const byTimeDesc = (a: BotChatSummary, b: BotChatSummary) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
-  if (needle) {
+  const isStrongMatch = (chat: BotChatSummary): boolean => {
+    if (!needle) {
+      return false
+    }
     const exactTitle = `focus-todo: ${needle}`
+    const title = (chat.title ?? '').trim().toLowerCase()
+    const asked = (chat.lastAsked ?? '').toLowerCase()
+    return (
+      title === exactTitle ||
+      title.includes(needle) ||
+      asked.includes(exactTitle) ||
+      asked.includes(`subject: ${needle}`) ||
+      asked.includes(needle)
+    )
+  }
+
+  if (beforeIds === undefined) {
+    const sendStartedAt = options.sendStartedAt
+    if (sendStartedAt === undefined || !Number.isFinite(sendStartedAt)) {
+      return undefined
+    }
+    const minActivityAt = sendStartedAt - 1_000
     const matched = candidates
-      .filter((chat) => {
-        const title = (chat.title ?? '').trim().toLowerCase()
-        const asked = (chat.lastAsked ?? '').toLowerCase()
-        return title === exactTitle || title.includes(needle) || asked.includes(`subject: ${needle}`)
-      })
+      .filter((chat) => chat.lastActivityAt !== undefined && chat.lastActivityAt >= minActivityAt && isStrongMatch(chat))
       .sort(byTimeDesc)
+    return matched[0]
+  }
+
+  if (needle) {
+    const matched = candidates.filter(isStrongMatch).sort(byTimeDesc)
     if (matched.length > 0) {
       return matched[0]
     }

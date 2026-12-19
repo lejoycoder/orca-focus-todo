@@ -1166,3 +1166,156 @@ test('botChat.send handles remote bots with --on before --to, cleans temp file o
     }
   })
 })
+
+test('botChat.send rejects concurrent in-flight sends for the same todoId, allows different todoIds, and releases guard in finally', async () => {
+  await withStoreDir(async (storeDir) => {
+    let sendCalls = 0
+    let releaseFirstSend!: (fail: boolean) => void
+    let markFirstStarted!: () => void
+    const firstSendStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve
+    })
+
+    const gatedCli: OrcaCli = async (args) => {
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        sendCalls++
+        const subject = args[args.indexOf('--subject') + 1]
+        if (sendCalls === 1) {
+          markFirstStarted()
+          const shouldFail = await new Promise<boolean>((resolve) => {
+            releaseFirstSend = resolve
+          })
+          if (shouldFail) {
+            throw new Error('simulated first send failure')
+          }
+        }
+        return { messageId: `msg-${sendCalls}`, chat: { id: `chat-${sendCalls}`, title: `focus-todo: ${subject}` } }
+      }
+      return {}
+    }
+
+    const initialTodos: Todo[] = [
+      { id: 't1', ref: 'TODO-1', text: 'Task one', done: false, createdAt: 10 },
+      { id: 't2', ref: 'TODO-2', text: 'Task two', done: false, createdAt: 11 }
+    ]
+    const host = mockHost({ storage: { todos: initialTodos as never } })
+    const worker = await mountWorker(createWorker(gatedCli, quiet(storeDir)), { host })
+    try {
+      // Start first send for t1 and wait until it is actively in flight.
+      const firstPromise = worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: 'CEO', id: 'b-ceo' },
+        openAfterSend: false
+      })
+      await firstSendStarted
+
+      // Concurrent send for the SAME todoId must be rejected immediately without invoking CLI again.
+      const duplicate = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: 'CEO', id: 'b-ceo' },
+        openAfterSend: false
+      })
+      assert.equal(duplicate.ok, false)
+      if (!duplicate.ok) {
+        assert.match(duplicate.error, /正在发送|in flight|conflict/i)
+      }
+      assert.equal(sendCalls, 1)
+
+      // Concurrent send for a DIFFERENT todoId is allowed.
+      const other = await worker.request('botChat.send', {
+        todoId: 't2',
+        bot: { name: 'CEO', id: 'b-ceo' },
+        openAfterSend: false
+      })
+      assert.equal(other.ok, true)
+      assert.equal(sendCalls, 2)
+
+      // Complete first send with failure and verify the in-flight lock is released in finally.
+      releaseFirstSend(true)
+      const firstResult = await firstPromise
+      assert.equal(firstResult.ok, false)
+
+      // Subsequent retry for t1 now succeeds cleanly.
+      const retry = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: 'CEO', id: 'b-ceo' },
+        openAfterSend: false
+      })
+      assert.equal(retry.ok, true)
+      assert.equal(sendCalls, 3)
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+test('botChat.send leaves chatId unset instead of misbinding an old chat when pre-send bot chats fails without a strong recent match', async () => {
+  await withStoreDir(async (storeDir) => {
+    const calls: string[][] = []
+    let chatListCalls = 0
+
+    const flakyBeforeCli: OrcaCli = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        chatListCalls++
+        // Pre-send snapshot fails.
+        if (chatListCalls === 1) {
+          throw new Error('pre-send bot chats timed out')
+        }
+        // Post-send list only contains Home, an unrelated recent chat, and an old stale chat with the same subject.
+        return {
+          bot: '小星',
+          chats: [
+            { id: 'c-home', title: 'Home', lastActivityAt: Date.now(), home: true },
+            { id: 'c-unrelated', title: 'Unrelated existing chat', lastActivityAt: Date.now(), home: false },
+            { id: 'c-stale', title: 'focus-todo: 排查激光振镜漂移', lastActivityAt: Date.now() - 60_000, home: false }
+          ]
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return { messageId: 'msg-no-chat-id' }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === 'open') {
+        return { opened: true }
+      }
+      return {}
+    }
+
+    const botWorkspaces = [
+      { id: 'ws-star', kind: 'folder', name: '小星', project: null, path: 'C:\\Users\\me\\.orca\\bots\\bot-4', branch: null, hostId: 'local' }
+    ]
+    const initialTodos: Todo[] = [
+      { id: 't1', ref: 'TODO-1', text: '排查激光振镜漂移', done: false, createdAt: 10 }
+    ]
+    const host = mockHost({
+      storage: { todos: initialTodos as never },
+      results: {
+        'workspace.list': { workspaces: botWorkspaces, truncated: false },
+        'workspace.open': { opened: true }
+      }
+    })
+    const worker = await mountWorker(
+      createWorker(flakyBeforeCli, quiet(storeDir, { chatLookupDelaysMs: [0] })),
+      { host }
+    )
+    try {
+      const sent = await worker.request('botChat.send', {
+        todoId: 't1',
+        bot: { name: '小星', id: 'b-star' },
+        openAfterSend: true
+      })
+      assert.ok(sent.ok)
+      // Must NOT misbind c-unrelated or c-stale; chatId stays unset and open degrades to Bot Home workspace.
+      assert.equal(sent.botChat.chatId, undefined)
+      assert.equal(sent.botChat.messageId, 'msg-no-chat-id')
+      assert.equal(sent.opened, 'workspace')
+      assert.equal(calls.some((c) => c[0] === 'bot' && c[1] === 'chats' && c[2] === 'open'), false)
+
+      const disk = await readStoreFile(storeDir)
+      assert.equal(disk?.todos[0].botChat?.chatId, undefined)
+      assert.equal(disk?.todos[0].botChat?.messageId, 'msg-no-chat-id')
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})

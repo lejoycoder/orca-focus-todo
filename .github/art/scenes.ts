@@ -127,8 +127,10 @@ const base = (patch: Partial<UiState> = {}): UiState => ({
   ...patch
 })
 
+export type SceneId = 'overview' | 'send' | 'add' | 'colors' | 'lists-menu' | 'all-lists'
+
 export interface Scene {
-  id: string
+  id: SceneId
   /** What it shows, for the image's alt text and caption. */
   caption: string
   alt: string

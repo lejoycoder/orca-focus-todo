@@ -291,3 +291,48 @@ test('parseBotChats, extractSendMeta, and matchNewBotChat resolve new chats reli
   // Never picks Home or pre-existing chats.
   assert.equal(matchNewBotChat(chats.slice(0, 2), before, 'Home'), undefined)
 })
+
+test('matchNewBotChat refuses blind fallback when beforeIds is unavailable, requiring strong match and recent lastActivityAt', () => {
+  const sendStartedAt = 10_000
+  const chats = parseBotChats({
+    chats: [
+      { id: 'c-home', title: 'Home', lastActivityAt: 10_500, home: true },
+      { id: 'c-unrelated-recent', title: 'Other unrelated chat', lastActivityAt: 10_400, home: false },
+      {
+        id: 'c-old-same-subject',
+        title: 'focus-todo: 排查激光振镜漂移',
+        lastActivityAt: 8_500,
+        lastAsked: 'Subject: 排查激光振镜漂移',
+        home: false
+      }
+    ]
+  })
+
+  // Without reliable beforeIds, never fall back to the latest unrelated non-home chat, and reject stale subject matches.
+  assert.equal(matchNewBotChat(chats, undefined, '排查激光振镜漂移', { sendStartedAt }), undefined)
+
+  // A fresh strong match (within sendStartedAt - 1000) is accepted.
+  const withFreshMatch = [
+    ...chats,
+    {
+      id: 'c-fresh-match',
+      title: 'focus-todo: 排查激光振镜漂移',
+      lastActivityAt: 9_200,
+      home: false
+    }
+  ]
+  assert.equal(matchNewBotChat(withFreshMatch, undefined, '排查激光振镜漂移', { sendStartedAt })?.id, 'c-fresh-match')
+
+  // Summary / lastAsked strong match with recent timestamp is also accepted.
+  const withAskedMatch = [
+    ...chats,
+    {
+      id: 'c-asked-match',
+      title: 'New session',
+      lastAsked: '──── From: FOCUS-TODO (focus-todo) (handoff) ──── Subject: 排查激光振镜漂移',
+      lastActivityAt: 10_100,
+      home: false
+    }
+  ]
+  assert.equal(matchNewBotChat(withAskedMatch, undefined, '排查激光振镜漂移', { sendStartedAt })?.id, 'c-asked-match')
+})

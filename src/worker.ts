@@ -755,6 +755,8 @@ function start(
     }
   )
 
+  const inFlightBotSends = new Set<string>()
+
   orca.panels.handle('botChat.send', (input) =>
     attempt(async () => {
       const todoId = typeof input?.todoId === 'string' ? input.todoId.trim() : ''
@@ -762,165 +764,176 @@ function start(
       if (!todoId || !cleanBot) {
         throw new Error('请选择要发送的目标 Bot。')
       }
-      const note = typeof input?.note === 'string' ? input.note.trim() : ''
-      const openAfterSend = input?.openAfterSend !== false
-
-      const [todos, storedPrefs] = await Promise.all([loadTodos(), orca.storage.get(PREFS_KEY)])
-      const todo = todos.find((t) => t.id === todoId)
-      if (!todo) {
-        throw new Error('找不到对应的待办任务。')
+      if (inFlightBotSends.has(todoId)) {
+        throw new Error('该待办正在发送中，请稍候。')
       }
-      const rawPrefs =
-        storedPrefs && typeof storedPrefs === 'object' && !Array.isArray(storedPrefs)
-          ? (storedPrefs as Record<string, unknown>)
-          : {}
-      const lists = parseLists(rawPrefs)
-      const categoryTitle = lists.find((l) => l.id === listOf(todo))?.title
-
-      const cachedBot = botsCache?.bots.find(
-        (b) =>
-          b.name.toLowerCase() === cleanBot.name.toLowerCase() &&
-          (cleanBot.server ? b.server === cleanBot.server : !b.server)
-      )
-      const resolvedBotId = cleanBot.id ?? cachedBot?.id
-      const server = cleanBot.server
-      const subject = titleOf(todo) || 'Focus Todo'
-      const body = buildBotSendBody({ todo, categoryTitle, note })
-
-      // Record existing chats for local bots before sending so we can diff out the new chat ID.
-      let beforeIds = new Set<string>()
-      if (!server) {
-        try {
-          const beforeRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
-          beforeIds = new Set(parseBotChats(beforeRaw).map((c) => c.id))
-        } catch (error) {
-          orca.log(`could not list chats before send for ${cleanBot.name}: ${messageOf(error)}`)
-        }
-      }
-
-      const tmpFile = join(
-        tmpdir(),
-        `focus-todo-send-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.md`
-      )
-      let sendRaw: unknown
+      inFlightBotSends.add(todoId)
       try {
-        await writeFile(tmpFile, body, 'utf8')
-        // Worker has no ORCA_TERMINAL_HANDLE; `--from focus-todo` is mandatory and `--on <server>` must precede `--to`.
-        const sendArgs = [
-          'orchestration',
-          'send',
-          '--from',
-          'focus-todo',
-          ...(server ? ['--on', server] : []),
-          '--to',
-          `bot:${cleanBot.name}`,
-          '--chat',
-          'new',
-          '--type',
-          'handoff',
-          '--subject',
-          subject,
-          '--body-file',
-          tmpFile,
-          '--full'
-        ]
-        sendRaw = await cli(sendArgs, { timeoutMs: 20_000 })
-      } finally {
-        await rm(tmpFile, { force: true }).catch(() => undefined)
-      }
+        const note = typeof input?.note === 'string' ? input.note.trim() : ''
+        const openAfterSend = input?.openAfterSend !== false
 
-      const meta = extractSendMeta(sendRaw)
-      let chatId = meta.chatId
-      let chatTitle = meta.title
+        const [todos, storedPrefs] = await Promise.all([loadTodos(), orca.storage.get(PREFS_KEY)])
+        const todo = todos.find((t) => t.id === todoId)
+        if (!todo) {
+          throw new Error('找不到对应的待办任务。')
+        }
+        const rawPrefs =
+          storedPrefs && typeof storedPrefs === 'object' && !Array.isArray(storedPrefs)
+            ? (storedPrefs as Record<string, unknown>)
+            : {}
+        const lists = parseLists(rawPrefs)
+        const categoryTitle = lists.find((l) => l.id === listOf(todo))?.title
 
-      // For local bots, if `--full --json` did not include chatId directly, match newly added chat via `bot chats`.
-      if (!server && !chatId) {
-        for (const delay of chatLookupDelaysMs) {
-          if (stopped) {
-            break
-          }
-          if (delay > 0) {
-            await new Promise<void>((resolve) => setTimeout(resolve, delay))
-          }
+        const cachedBot = botsCache?.bots.find(
+          (b) =>
+            b.name.toLowerCase() === cleanBot.name.toLowerCase() &&
+            (cleanBot.server ? b.server === cleanBot.server : !b.server)
+        )
+        const resolvedBotId = cleanBot.id ?? cachedBot?.id
+        const server = cleanBot.server
+        const subject = titleOf(todo) || 'Focus Todo'
+        const body = buildBotSendBody({ todo, categoryTitle, note })
+
+        // Record existing chats for local bots before sending so we can diff out the new chat ID.
+        let beforeIds: Set<string> | undefined
+        if (!server) {
           try {
-            const afterRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
-            const matched = matchNewBotChat(parseBotChats(afterRaw), beforeIds, subject)
-            if (matched) {
-              chatId = matched.id
-              chatTitle = chatTitle ?? matched.title
+            const beforeRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
+            beforeIds = new Set(parseBotChats(beforeRaw).map((c) => c.id))
+          } catch (error) {
+            orca.log(`could not list chats before send for ${cleanBot.name}: ${messageOf(error)}`)
+          }
+        }
+
+        const sendStartedAt = Date.now()
+        const tmpFile = join(
+          tmpdir(),
+          `focus-todo-send-${sendStartedAt}-${Math.random().toString(36).slice(2, 8)}.md`
+        )
+        let sendRaw: unknown
+        try {
+          await writeFile(tmpFile, body, 'utf8')
+          // Worker has no ORCA_TERMINAL_HANDLE; `--from focus-todo` is mandatory and `--on <server>` must precede `--to`.
+          const sendArgs = [
+            'orchestration',
+            'send',
+            '--from',
+            'focus-todo',
+            ...(server ? ['--on', server] : []),
+            '--to',
+            `bot:${cleanBot.name}`,
+            '--chat',
+            'new',
+            '--type',
+            'handoff',
+            '--subject',
+            subject,
+            '--body-file',
+            tmpFile,
+            '--full'
+          ]
+          sendRaw = await cli(sendArgs, { timeoutMs: 20_000 })
+        } finally {
+          await rm(tmpFile, { force: true }).catch(() => undefined)
+        }
+
+        const meta = extractSendMeta(sendRaw)
+        let chatId = meta.chatId
+        let chatTitle = meta.title
+
+        // For local bots, if `--full --json` did not include chatId directly, match newly added chat via `bot chats`.
+        if (!server && !chatId) {
+          for (const delay of chatLookupDelaysMs) {
+            if (stopped) {
               break
             }
-          } catch (error) {
-            orca.log(`could not query chats after send for ${cleanBot.name}: ${messageOf(error)}`)
+            if (delay > 0) {
+              await new Promise<void>((resolve) => setTimeout(resolve, delay))
+            }
+            try {
+              const afterRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
+              const matched = matchNewBotChat(parseBotChats(afterRaw), beforeIds, subject, { sendStartedAt })
+              if (matched) {
+                chatId = matched.id
+                chatTitle = chatTitle ?? matched.title
+                break
+              }
+            } catch (error) {
+              orca.log(`could not query chats after send for ${cleanBot.name}: ${messageOf(error)}`)
+            }
           }
         }
-      }
 
-      const botChat: BotChatLink = {
-        botName: cleanBot.name,
-        ...(resolvedBotId ? { botId: resolvedBotId } : {}),
-        ...(chatId ? { chatId } : {}),
-        ...(chatTitle ? { title: chatTitle } : {}),
-        sentAt: Date.now(),
-        ...(server ? { server } : {}),
-        ...(meta.messageId ? { messageId: meta.messageId } : {})
-      }
-
-      const boundBot = {
-        name: cleanBot.name,
-        ...(resolvedBotId ? { id: resolvedBotId } : {}),
-        ...(server ? { server } : {})
-      }
-
-      await changeTodos((current) =>
-        current.map((item) =>
-          item.id === todoId
-            ? {
-                ...item,
-                // Auto-write `todo.bot` when the task was unbound; keep existing binding on temporary switch.
-                ...(item.bot ? {} : { bot: boundBot }),
-                botChat
-              }
-            : item
-        )
-      )
-
-      if (server) {
-        return {
-          botChat,
-          opened: 'remote' as const,
-          message: `已发给远程 Bot ${cleanBot.name}（${server}）开启新聊天`
-        }
-      }
-
-      if (openAfterSend) {
-        const opened = await openBotChatTarget({
+        const botChat: BotChatLink = {
           botName: cleanBot.name,
-          botId: resolvedBotId,
-          chatId,
-          label: `${cleanBot.name} 新聊天`
-        })
-        if (opened.ok) {
+          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+          ...(chatId ? { chatId } : {}),
+          ...(chatTitle ? { title: chatTitle } : {}),
+          sentAt: Date.now(),
+          ...(server ? { server } : {}),
+          ...(meta.messageId ? { messageId: meta.messageId } : {})
+        }
+
+        const boundBot = {
+          name: cleanBot.name,
+          ...(resolvedBotId ? { id: resolvedBotId } : {}),
+          ...(server ? { server } : {})
+        }
+
+        await changeTodos((current) =>
+          current.map((item) =>
+            item.id === todoId
+              ? {
+                  ...item,
+                  // Auto-write `todo.bot` when the task was unbound; keep existing binding on temporary switch.
+                  ...(item.bot ? {} : { bot: boundBot }),
+                  botChat
+                }
+              : item
+          )
+        )
+
+        if (server) {
           return {
             botChat,
-            opened: opened.target,
-            message:
-              opened.target === 'chat'
-                ? `已发给 ${cleanBot.name} 并打开新聊天`
-                : `已发给 ${cleanBot.name}，已打开工作区`
+            opened: 'remote' as const,
+            message: `已发给远程 Bot ${cleanBot.name}（${server}）开启新聊天`
           }
         }
+
+        if (openAfterSend) {
+          const opened = await openBotChatTarget({
+            botName: cleanBot.name,
+            botId: resolvedBotId,
+            chatId,
+            label: `${cleanBot.name} 新聊天`
+          })
+          if (opened.ok) {
+            return {
+              botChat,
+              opened: opened.target,
+              message:
+                opened.target === 'chat'
+                  ? `已发给 ${cleanBot.name} 并打开新聊天`
+                  : `已发给 ${cleanBot.name}，已打开工作区`
+            }
+          }
+          return {
+            botChat,
+            opened: 'skipped' as const,
+            message: `已发给 ${cleanBot.name} 开启新聊天（跳转失败：${opened.error}）`
+          }
+        }
+
         return {
           botChat,
           opened: 'skipped' as const,
-          message: `已发给 ${cleanBot.name} 开启新聊天（跳转失败：${opened.error}）`
+          message: chatId
+            ? `已发给 ${cleanBot.name} 开启新聊天`
+            : `已发给 ${cleanBot.name} 开启新聊天（未解析到新聊天链接）`
         }
-      }
-
-      return {
-        botChat,
-        opened: 'skipped' as const,
-        message: `已发给 ${cleanBot.name} 开启新聊天`
+      } finally {
+        inFlightBotSends.delete(todoId)
       }
     })
   )
