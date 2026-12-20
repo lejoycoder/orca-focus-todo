@@ -15,7 +15,17 @@ import {
   storeSignature,
   type FocusTodoStore
 } from './core/store.ts'
-import { dayOf, parseBot, parseTodos, sameLocalBot, statusBarOf, summaryOf, titleOf } from './core/todos.ts'
+import {
+  dayOf,
+  parseBot,
+  parseTodos,
+  sameLocalBot,
+  statusBarOf,
+  stripBotChatTitlePrefix,
+  stripChatIdPrefix,
+  summaryOf,
+  titleOf
+} from './core/todos.ts'
 import { PREFS_KEY, TODOS_KEY, type BotChatLink, type Todo } from './core/types.ts'
 import type { BotChatsCatalog, BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
 import {
@@ -855,12 +865,12 @@ function start(
         let sendRaw: unknown
         try {
           await writeFile(tmpFile, body, 'utf8')
-          // Worker has no ORCA_TERMINAL_HANDLE; `--from focus-todo` is mandatory and `--on <server>` must precede `--to`.
+          // Worker has no ORCA_TERMINAL_HANDLE; `--from todo` is mandatory and `--on <server>` must precede `--to`.
           const sendArgs = [
             'orchestration',
             'send',
             '--from',
-            'focus-todo',
+            'todo',
             ...(server ? ['--on', server] : []),
             '--to',
             `bot:${cleanBot.name}`,
@@ -904,7 +914,7 @@ function start(
               const matched = matchNewBotChat(parseBotChats(afterRaw), beforeIds, subject, { sendStartedAt })
               if (matched) {
                 chatId = matched.id
-                chatTitle = chatTitle ?? matched.title
+                chatTitle = chatTitle ?? stripBotChatTitlePrefix(matched.title)
                 break
               }
             } catch (error) {
@@ -912,6 +922,32 @@ function start(
             }
           }
         }
+
+        // Rename brand-new chats to pure `<subject>` so Orca's `<from>: ` prefix does not clutter the tab or card backlink.
+        // Never rename when continuing an existing chat (`isExistingMode`).
+        if (!isExistingMode && chatId) {
+          const cleanSessionId = stripChatIdPrefix(chatId)
+          if (cleanSessionId) {
+            try {
+              await cli(
+                [
+                  'chat',
+                  'rename',
+                  ...(server ? ['--environment', server] : []),
+                  '--session',
+                  cleanSessionId,
+                  '--name',
+                  subject
+                ],
+                { timeoutMs: 6_000 }
+              )
+              chatTitle = subject
+            } catch (error) {
+              orca.log(`could not rename chat ${cleanSessionId} for ${cleanBot.name}: ${messageOf(error)}`)
+            }
+          }
+        }
+        chatTitle = stripBotChatTitlePrefix(chatTitle)
 
         let committedBotChat: BotChatLink | undefined
         if (isExistingMode) {
@@ -935,7 +971,7 @@ function start(
               return current
             }
             stillBoundToTarget = true
-            const updatedTitle = liveChat.title ?? meta.title
+            const updatedTitle = stripBotChatTitlePrefix(liveChat.title) ?? stripBotChatTitlePrefix(meta.title)
             const updatedMessageId = meta.messageId ?? liveChat.messageId
             const updatedChat: BotChatLink = {
               botName: liveChat.botName,

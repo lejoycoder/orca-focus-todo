@@ -1,7 +1,7 @@
 // Fetches Orca local bots and their items via the `orca` CLI JSON interface, and applies live
 // status updates to bound to-dos. Remote paired-server bots (with a `server` field) are skipped
 // so an offline peer machine never stalls local polling.
-import { sameLocalBot, titleOf, withDone } from '../core/todos.ts'
+import { sameLocalBot, stripBotChatTitlePrefix, titleOf, withDone } from '../core/todos.ts'
 import { BOT_ITEM_STATUSES, type BotChatLink, type BotItemBinding, type BotItemStatus, type Todo } from '../core/types.ts'
 import type { OrcaCli } from './cli.ts'
 
@@ -178,7 +178,7 @@ export function extractSendMeta(raw: unknown): { messageId?: string; chatId?: st
   const message = obj.message && typeof obj.message === 'object' ? (obj.message as Record<string, unknown>) : null
   const messageId = word(obj.messageId) ?? word(message?.id) ?? word(obj.id)
   const chatId = word(obj.chatId) ?? word(chat?.id) ?? word(obj.newChatId) ?? word(obj.targetChatId)
-  const title = word(chat?.title) ?? word(obj.chatTitle)
+  const title = stripBotChatTitlePrefix(word(chat?.title) ?? word(obj.chatTitle))
   return {
     ...(messageId ? { messageId } : {}),
     ...(chatId ? { chatId } : {}),
@@ -214,13 +214,19 @@ export function matchNewBotChat(
     if (!needle) {
       return false
     }
-    const exactTitle = `focus-todo: ${needle}`
-    const title = (chat.title ?? '').trim().toLowerCase()
+    const rawTitle = (chat.title ?? '').trim().toLowerCase()
+    const cleanTitle = (stripBotChatTitlePrefix(chat.title) ?? '').toLowerCase()
     const asked = (chat.lastAsked ?? '').toLowerCase()
     return (
-      title === exactTitle ||
-      title.includes(needle) ||
-      asked.includes(exactTitle) ||
+      rawTitle === needle ||
+      cleanTitle === needle ||
+      rawTitle === `todo: ${needle}` ||
+      rawTitle === `focus-todo: ${needle}` ||
+      rawTitle === `subject: ${needle}` ||
+      rawTitle.includes(needle) ||
+      cleanTitle.includes(needle) ||
+      asked.includes(`todo: ${needle}`) ||
+      asked.includes(`focus-todo: ${needle}`) ||
       asked.includes(`subject: ${needle}`) ||
       asked.includes(needle)
     )
@@ -289,8 +295,11 @@ export async function fetchBotChats(
           if (chat.closed === true) {
             continue
           }
+          const cleanTitle = stripBotChatTitlePrefix(chat.title)
+          const { title: _rawTitle, ...restChat } = chat
           chats.push({
-            ...chat,
+            ...restChat,
+            ...(cleanTitle ? { title: cleanTitle } : {}),
             botId: bot.id,
             botName: bot.name
           })
@@ -337,7 +346,7 @@ export function parseBotItem(raw: unknown, fallbackBotName = ''): BotItemInfo | 
           : undefined
   const chat = item.chat && typeof item.chat === 'object' ? (item.chat as Record<string, unknown>) : null
   const chatId = typeof chat?.id === 'string' && chat.id.trim() ? chat.id.trim() : undefined
-  const chatTitle = typeof chat?.title === 'string' ? cleanLine(chat.title) : undefined
+  const chatTitle = typeof chat?.title === 'string' ? stripBotChatTitlePrefix(cleanLine(chat.title)) : undefined
   const updatedAt = typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : undefined
   const closedAt =
     item.closedAt === null || (typeof item.closedAt === 'number' && Number.isFinite(item.closedAt))
@@ -507,9 +516,6 @@ export function applyBotItems(
   items: readonly BotItemInfo[],
   options: ApplyBotItemsOptions
 ): ApplyBotItemsResult {
-  if (items.length === 0) {
-    return { todos, becameNeedsYou: [], autoTicked: [] }
-  }
   const byUid = new Map<string, BotItemInfo>()
   const byBotNum = new Map<string, BotItemInfo>()
   const byChatId = new Map<string, BotItemInfo[]>()
@@ -534,23 +540,38 @@ export function applyBotItems(
     if (todo.archivedAt !== undefined) {
       return todo
     }
-    const binding = todo.botItem
+    let currentTodo = todo
+    if (todo.botChat?.title !== undefined) {
+      const cleanedTitle = stripBotChatTitlePrefix(todo.botChat.title)
+      if (cleanedTitle !== todo.botChat.title) {
+        const { title: _oldTitle, ...restChat } = todo.botChat
+        currentTodo = {
+          ...todo,
+          botChat: cleanedTitle ? { ...restChat, title: cleanedTitle } : restChat
+        }
+        changed = true
+      }
+    }
+    if (items.length === 0) {
+      return currentTodo
+    }
+    const binding = currentTodo.botItem
     let found: BotItemInfo | undefined
     if (binding) {
       found = (binding.uid ? byUid.get(binding.uid) : undefined) ?? byBotNum.get(itemKey(binding.botName, binding.itemNumber))
-    } else if (todo.botChat?.chatId && !todo.botChat.server && todo.botChat.autoBindSuppressed !== true) {
-      const candidates = byChatId.get(todo.botChat.chatId)
+    } else if (currentTodo.botChat?.chatId && !currentTodo.botChat.server && currentTodo.botChat.autoBindSuppressed !== true) {
+      const candidates = byChatId.get(currentTodo.botChat.chatId)
       if (candidates) {
-        found = pickAutoBindItem(candidates, todo.botChat)
+        found = pickAutoBindItem(candidates, currentTodo.botChat)
       }
     }
     if (!found) {
-      return todo
+      return currentTodo
     }
 
     const prevStatus = binding?.status
-    const shouldAutoTick = options.autoTickOnItemDone && !todo.done && found.status === 'done' && prevStatus !== 'done'
-    const autoTickedFlag = shouldAutoTick ? true : binding?.autoTicked === true && todo.done ? true : undefined
+    const shouldAutoTick = options.autoTickOnItemDone && !currentTodo.done && found.status === 'done' && prevStatus !== 'done'
+    const autoTickedFlag = shouldAutoTick ? true : binding?.autoTicked === true && currentTodo.done ? true : undefined
 
     const sameSnapshot =
       binding !== undefined &&
@@ -566,7 +587,7 @@ export function applyBotItems(
       binding.autoTicked === autoTickedFlag
 
     if (sameSnapshot && !shouldAutoTick) {
-      return todo
+      return currentTodo
     }
 
     const updatedBinding: BotItemBinding = {
@@ -583,11 +604,11 @@ export function applyBotItems(
       ...(autoTickedFlag ? { autoTicked: true } : {})
     }
 
-    let updated: Todo = { ...todo, botItem: updatedBinding }
+    let updated: Todo = { ...currentTodo, botItem: updatedBinding }
     if (shouldAutoTick) {
       updated = withDone(updated, true, options.now)
       autoTicked.push(updated)
-    } else if (!todo.done && found.status === 'needs_you' && prevStatus !== 'needs_you') {
+    } else if (!currentTodo.done && found.status === 'needs_you' && prevStatus !== 'needs_you') {
       becameNeedsYou.push(updated)
     }
     changed = true

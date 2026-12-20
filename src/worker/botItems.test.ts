@@ -516,3 +516,68 @@ test('formatContinueChatError gives an actionable new-chat hint when target chat
   const genericErr = new Error('network timeout')
   assert.equal(formatContinueChatError(genericErr), 'network timeout')
 })
+
+test('matchNewBotChat matches pure subject, todo:, focus-todo:, and subject: prefixes; fetchBotChats and applyBotItems strip legacy prefixes', async () => {
+  const sendStartedAt = 20_000
+  const pure = [{ id: 'c-pure', title: '排查振镜漂移', lastActivityAt: 20_100, home: false }]
+  const todoPrefixed = [{ id: 'c-todo', title: 'todo: 排查振镜漂移', lastActivityAt: 20_100, home: false }]
+  const legacyPrefixed = [{ id: 'c-legacy', title: 'FOCUS-TODO: 排查振镜漂移', lastActivityAt: 20_100, home: false }]
+  const subjectPrefixed = [{ id: 'c-subj', title: 'subject: 排查振镜漂移', lastActivityAt: 20_100, home: false }]
+  const askedTodo = [{ id: 'c-asked', title: 'Untitled', lastAsked: 'todo: 排查振镜漂移', lastActivityAt: 20_100, home: false }]
+
+  assert.equal(matchNewBotChat(pure, undefined, '排查振镜漂移', { sendStartedAt })?.id, 'c-pure')
+  assert.equal(matchNewBotChat(todoPrefixed, undefined, '排查振镜漂移', { sendStartedAt })?.id, 'c-todo')
+  assert.equal(matchNewBotChat(legacyPrefixed, undefined, '排查振镜漂移', { sendStartedAt })?.id, 'c-legacy')
+  assert.equal(matchNewBotChat(subjectPrefixed, undefined, '排查振镜漂移', { sendStartedAt })?.id, 'c-subj')
+  assert.equal(matchNewBotChat(askedTodo, undefined, '排查振镜漂移', { sendStartedAt })?.id, 'c-asked')
+
+  // extractSendMeta strips legacy prefixes from returned chat titles.
+  assert.deepEqual(extractSendMeta({ messageId: 'm1', chat: { id: 'c1', title: 'focus-todo: 核对参数' } }), {
+    messageId: 'm1',
+    chatId: 'c1',
+    title: '核对参数'
+  })
+  assert.deepEqual(extractSendMeta({ messageId: 'm2', chat: { id: 'c2', title: 'todo: 核对参数' } }), {
+    messageId: 'm2',
+    chatId: 'c2',
+    title: '核对参数'
+  })
+
+  // fetchBotChats strips legacy prefixes from chat titles for manual binding picker.
+  const cli: OrcaCli = async (args) => {
+    if (args[0] === 'bot' && args[1] === 'list') {
+      return { bots: [{ id: 'b-star', name: '小星' }] }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      return {
+        bot: '小星',
+        chats: [
+          { id: 'c1', title: 'focus-todo: 激光切割样本匹配', lastActivityAt: 300 },
+          { id: 'c2', title: 'todo: 每日复盘', lastActivityAt: 200 },
+          { id: 'c3', title: 'focus-todo:   ', lastActivityAt: 100 }
+        ]
+      }
+    }
+    return {}
+  }
+  const fetched = await fetchBotChats(cli, {}, () => undefined)
+  assert.equal(fetched.chats[0].title, '激光切割样本匹配')
+  assert.equal(fetched.chats[1].title, '每日复盘')
+  assert.equal(fetched.chats[2].title, undefined)
+
+  // applyBotItems cleans legacy prefixes on existing todo.botChat.title during refresh sync and settles on next poll.
+  const legacyTodos: Todo[] = [
+    todo('t1', {
+      botChat: { botName: '小星', botId: 'b-star', chatId: 'c-1', title: 'focus-todo: 激光切割样本匹配', sentAt: 10 }
+    }),
+    todo('t2', {
+      botChat: { botName: 'CEO', botId: 'b-ceo', chatId: 'c-2', title: 'todo: ', sentAt: 10 }
+    })
+  ]
+  const firstSync = applyBotItems(legacyTodos, [], { autoTickOnItemDone: true, now: 500 })
+  assert.notEqual(firstSync.todos, legacyTodos)
+  assert.equal(firstSync.todos[0].botChat?.title, '激光切割样本匹配')
+  assert.equal(firstSync.todos[1].botChat?.title, undefined)
+  const secondSync = applyBotItems(firstSync.todos, [], { autoTickOnItemDone: true, now: 600 })
+  assert.equal(secondSync.todos, firstSync.todos)
+})

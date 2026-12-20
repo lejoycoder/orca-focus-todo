@@ -52,6 +52,27 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+const BOT_CHAT_TITLE_PREFIX = /^(?:focus-todo|todo):\s*/i
+const CHAT_ID_PREFIX = /^chat:/i
+
+/** Strips legacy `focus-todo: ` / `todo: ` sender prefixes (case-insensitive) from a Bot chat title. */
+export function stripBotChatTitlePrefix(title: string | undefined): string | undefined {
+  if (typeof title !== 'string') {
+    return undefined
+  }
+  const cleaned = title.trim().replace(BOT_CHAT_TITLE_PREFIX, '').trim()
+  return cleaned || undefined
+}
+
+/** Strips a leading `chat:` prefix (case-insensitive) from an Orca chat ID for `orca chat rename --session`. */
+export function stripChatIdPrefix(chatId: string | undefined): string | undefined {
+  if (typeof chatId !== 'string') {
+    return undefined
+  }
+  const cleaned = chatId.trim().replace(CHAT_ID_PREFIX, '').trim()
+  return cleaned || undefined
+}
+
 export function parseBot(value: unknown): BotBinding | undefined {
   if (!value || typeof value !== 'object') {
     return undefined

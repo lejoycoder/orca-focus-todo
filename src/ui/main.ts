@@ -7,7 +7,7 @@ import { toggleTaskBox } from '../core/markdownHtml.ts'
 import { isHue } from '../core/palette.ts'
 import { parseRefState, REFS_KEY, withRefs, type RefState } from '../core/refs.ts'
 import { applySlash, matchSlash, slashQuery } from '../core/slash.ts'
-import { dayOf, parseTodos } from '../core/todos.ts'
+import { dayOf, parseTodos, stripBotChatTitlePrefix } from '../core/todos.ts'
 import { exportJson, exportMarkdown, importFile } from '../core/transfer.ts'
 import { DEFAULT_LIST, PREFS_KEY, PRIORITIES, TODOS_KEY, type Priority, type Todo } from '../core/types.ts'
 import type { Outcome } from '../protocol.ts'
@@ -21,12 +21,14 @@ import {
   botOptionKey,
   canContinueTodoChat,
   currentList,
+  DONE_RANGES,
   EMPTY_BIND,
   EMPTY_FORM,
   filterBots,
   formOf,
   initialState,
   isDoneExpanded,
+  isDoneFilterActive,
   listTodos,
   moveTodo,
   moveTodoToCategory,
@@ -49,9 +51,11 @@ import {
   unbindTodoChat,
   unbindTodoItem,
   updateTodo,
+  visibleDoneByRange,
   visibleDoneTodos,
   visibleOpenTodos,
   visibleTodos,
+  type DoneRange,
   type DueFilter,
   type Prefs,
   type Sort,
@@ -276,6 +280,9 @@ function today(): string {
 function shownTodos(): Todo[] {
   if (state.prefs.view === 'archived') {
     return visibleTodos(state, today())
+  }
+  if (isDoneFilterActive(state)) {
+    return visibleDoneByRange(state, Date.now())
   }
   return [...visibleOpenTodos(state, today()), ...visibleDoneTodos(state, today())]
 }
@@ -1146,9 +1153,66 @@ function onAct(act: string, target: HTMLElement): void {
 
     case 'tab':
       setPrefs({ view: value as View })
+      if (value === 'archived') {
+        state.doneRange = 'any'
+        state.doneFrom = ''
+        state.doneTo = ''
+      }
       state.row = null
       state.confirmClear = false
       state.popover = null
+      return render(['header', 'list'])
+
+    case 'done-today-toggle':
+      if (state.doneRange === 'today') {
+        state.doneRange = 'any'
+        state.doneFrom = ''
+        state.doneTo = ''
+      } else {
+        state.doneRange = 'today'
+        if (state.prefs.view === 'archived') {
+          setPrefs({ view: 'open' })
+        }
+      }
+      state.popover = null
+      state.row = null
+      state.confirmClear = false
+      return render(['header', 'list'])
+
+    case 'filter-done-range':
+      if ((DONE_RANGES as readonly string[]).includes(value)) {
+        state.doneRange = value as DoneRange
+        if (value === 'any') {
+          state.doneFrom = ''
+          state.doneTo = ''
+        } else if (state.prefs.view === 'archived') {
+          setPrefs({ view: 'open' })
+        }
+        state.row = null
+        state.confirmClear = false
+        render(['header', 'list'])
+      }
+      return
+
+    case 'done-range-clear':
+      state.doneRange = 'any'
+      state.doneFrom = ''
+      state.doneTo = ''
+      state.row = null
+      state.confirmClear = false
+      return render(['header', 'list'])
+
+    case 'done-archived-toggle':
+      setPrefs({ includeArchivedDone: !state.prefs.includeArchivedDone })
+      return render(['header', 'list'])
+
+    case 'filter-reset-all':
+      state.doneRange = 'any'
+      state.doneFrom = ''
+      state.doneTo = ''
+      setPrefs({ hiddenBots: [], hiddenPriorities: [], tags: [], due: 'any' })
+      state.row = null
+      state.confirmClear = false
       return render(['header', 'list'])
 
     case 'done-toggle': {
@@ -1330,7 +1394,7 @@ function onAct(act: string, target: HTMLElement): void {
         const saved = setTodos(bindTodoChat(state.todos, todo.id, found, Date.now()))
         state.row = null
         render()
-        showToast('success', `已绑定 ${found.botName} · ${found.title?.trim() || (found.home ? 'Home' : found.id)}`)
+        showToast('success', `已绑定 ${found.botName} · ${stripBotChatTitlePrefix(found.title) || (found.home ? 'Home' : found.id)}`)
         void saved.then(() => loadBotItems(true, false))
       }
       return
@@ -1338,9 +1402,8 @@ function onAct(act: string, target: HTMLElement): void {
     case 'unbind-chat':
       if (todo && todo.botChat) {
         const before = state.todos
-        const label = todo.botChat.title?.trim()
-          ? `${todo.botChat.botName} · ${todo.botChat.title.trim()}`
-          : todo.botChat.botName
+        const cleanTitle = stripBotChatTitlePrefix(todo.botChat.title)
+        const label = cleanTitle ? `${todo.botChat.botName} · ${cleanTitle}` : todo.botChat.botName
         setTodos(unbindTodoChat(before, todo.id))
         state.row = null
         render()
@@ -1634,6 +1697,34 @@ function onInput(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
     case 'due':
       changeForm(scope, { due: field.value })
       field.classList.toggle('unset', !field.value)
+      return
+    case 'done-from':
+      state.doneFrom = field.value
+      if (field.value || state.doneTo) {
+        state.doneRange = 'range'
+        if (state.prefs.view === 'archived') {
+          setPrefs({ view: 'open' })
+        }
+      }
+      field.classList.toggle('unset', !field.value)
+      render(['header', 'list'])
+      return
+    case 'done-to':
+      state.doneTo = field.value
+      if (field.value || state.doneFrom) {
+        state.doneRange = 'range'
+        if (state.prefs.view === 'archived') {
+          setPrefs({ view: 'open' })
+        }
+      }
+      field.classList.toggle('unset', !field.value)
+      render(['header', 'list'])
+      return
+    case 'done-include-archived':
+      if (field instanceof HTMLInputElement) {
+        setPrefs({ includeArchivedDone: field.checked })
+        render(['header', 'list'])
+      }
       return
   }
 }
