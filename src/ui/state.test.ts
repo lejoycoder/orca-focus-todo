@@ -4,6 +4,7 @@ import type { AvailableBot, BotChatInfo, BotItemInfo } from '../worker/botItems.
 import {
   addList,
   addTodo,
+  bindingFromItem,
   bindTodoChat,
   bindTodoItem,
   botDisplayLabel,
@@ -690,4 +691,33 @@ test('completion-time filter state: session-only range defaults to any, includeA
     doneTo: '2026-12-15'
   })
   assert.deepEqual(ids(visibleDoneByRange(customRange, now)), ['yesterday-1', 'old-archived'])
+})
+
+test('bindingFromItem carries optional detail when present and omits it when absent', () => {
+  const withDetail = bindingFromItem(
+    {
+      uid: 'u-312',
+      number: 312,
+      botName: 'CEO',
+      title: '卡片紧凑化',
+      status: 'needs_you',
+      summary: '是否按方案 A 落地？',
+      detail: '背景说明\n\n是否按方案 A 落地？',
+      updatedAt: 100
+    },
+    500
+  )
+  assert.equal(withDetail.detail, '背景说明\n\n是否按方案 A 落地？')
+
+  const withoutDetail = bindingFromItem(
+    {
+      uid: 'u-313',
+      number: 313,
+      botName: 'CEO',
+      title: '无详情项',
+      status: 'in_progress'
+    },
+    500
+  )
+  assert.equal('detail' in withoutDetail, false)
 })

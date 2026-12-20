@@ -34,6 +34,8 @@ export interface BotItemBinding {
   title?: string
   /** Short status context: question for `needs_you`, wait text for `waiting`, closeNote for `canceled`. */
   summary?: string
+  /** Full status context (question/wait/closeNote) preserved for hover tooltips without 180-char truncation. */
+  detail?: string
   /** Item's updatedAt timestamp (ms) from Orca. */
   updatedAt?: number
   /** When Focus Todo last synced this item (ms). */

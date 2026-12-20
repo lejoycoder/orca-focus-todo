@@ -271,12 +271,19 @@ test('parseTodos keeps the newer fields and valid botItem bindings', () => {
       status: 'needs_you',
       title: 'Focus Todo',
       summary: 'Approve plan?',
+      detail: 'Full context line 1\nFull context line 2',
       updatedAt: 100,
       syncedAt: 101,
       autoTicked: true
     }
   }
   assert.deepEqual(parseTodos([full]), [{ ...full, tags: ['bug', 'two-words'] }])
+  // Legacy botItem without detail stays compatible and blank detail is omitted.
+  assert.deepEqual(
+    parseTodos([{ id: 'legacy-item', text: 'L', botItem: { botName: 'CEO', itemNumber: 1, summary: 'Hi', detail: '   ' } }])[0]
+      .botItem,
+    { botName: 'CEO', itemNumber: 1, summary: 'Hi' }
+  )
   assert.deepEqual(
     parseTodos([
       {
