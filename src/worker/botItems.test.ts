@@ -581,3 +581,126 @@ test('matchNewBotChat matches pure subject, todo:, focus-todo:, and subject: pre
   const secondSync = applyBotItems(firstSync.todos, [], { autoTickOnItemDone: true, now: 600 })
   assert.equal(secondSync.todos, firstSync.todos)
 })
+
+test('parseBotItem prioritizes decisions[0].question -> gist -> text -> wait for needs_you summary and preserves full detail up to 800 chars', () => {
+  const fullQuestionText = [
+    'Item 312 背景说明：窄栏（360px）下长任务卡片与 Needs you 提示块目前容易无限拉高，影响一屏扫视多个待办。',
+    '方案 A：正文超过 5 行默认折叠到 4.5~5 行，提供「展开/收起」按钮；Bot Item 省略冗余标题，摘要严格限 2 行，完整问题放 Tooltip，整块可点直达对话。',
+    '方案 B：仅截断 Bot Item 摘要，正文仍保持 8 行折叠。'
+  ].join('\n')
+  assert.ok(fullQuestionText.length > 180)
+
+  // 1. decisions[0].question wins for summary; full question.text (with newlines, >180 chars) preserved in detail.
+  const withDecision = parseBotItem({
+    uid: 'u-312',
+    number: 312,
+    owner: { botId: 'b-ceo', name: 'CEO' },
+    title: 'Focus Todo 卡片紧凑化优化',
+    status: 'needs_you',
+    question: {
+      gist: '请确认卡片紧凑化方案',
+      text: fullQuestionText,
+      decisions: [{ question: '是否按推荐的方案 A（正文 5 行折叠 + Needs you 2 行截断整块可点）落地？' }]
+    },
+    updatedAt: 1000
+  })
+  assert.equal(
+    withDecision?.summary,
+    '是否按推荐的方案 A（正文 5 行折叠 + Needs you 2 行截断整块可点）落地？'
+  )
+  assert.equal(withDecision?.detail, fullQuestionText)
+
+  // 2. Without decisions, falls back to question.gist for summary while keeping full text in detail.
+  const withGist = parseBotItem({
+    uid: 'u-313',
+    number: 313,
+    owner: { name: 'CEO' },
+    title: 'Gist fallback',
+    status: 'needs_you',
+    question: {
+      gist: '请确认发版窗口',
+      text: '本周五 18:00 还是下周一 10:00 发布 v1.2？\n详见变更清单。',
+      decisions: []
+    }
+  })
+  assert.equal(withGist?.summary, '请确认发版窗口')
+  assert.equal(withGist?.detail, '本周五 18:00 还是下周一 10:00 发布 v1.2？\n详见变更清单。')
+
+  // 3. Without question.text, stitches gist + decisions into readable detail without duplication.
+  const stitched = parseBotItem({
+    uid: 'u-314',
+    number: 314,
+    owner: { name: 'CEO' },
+    title: 'Stitched detail',
+    status: 'needs_you',
+    question: {
+      gist: '发版前确认',
+      decisions: [{ question: '是否允许自动合并 PR #11？' }]
+    }
+  })
+  assert.equal(stitched?.summary, '是否允许自动合并 PR #11？')
+  assert.equal(stitched?.detail, '发版前确认\n是否允许自动合并 PR #11？')
+
+  // 4. Waiting / canceled > 180 chars truncate summary at 180 while keeping full detail (capped at 800).
+  const longWait = '等待现场产线联调回归结果：'.repeat(20) // 260 chars
+  const waitingLong = parseBotItem({
+    uid: 'u-315',
+    number: 315,
+    owner: { name: '小星' },
+    title: '长等待说明',
+    status: 'waiting',
+    wait: { text: longWait }
+  })
+  assert.equal(waitingLong?.summary?.length, 180)
+  assert.ok(waitingLong?.summary?.endsWith('…'))
+  assert.equal(waitingLong?.detail, longWait)
+
+  const overlongCanceled = '原因：'.repeat(350) // 1050 chars -> detail capped at 800
+  const canceledLong = parseBotItem({
+    uid: 'u-316',
+    number: 316,
+    owner: { name: 'CEO' },
+    title: '超长关闭说明',
+    status: 'canceled',
+    closeNote: overlongCanceled
+  })
+  assert.equal(canceledLong?.detail?.length, 800)
+  assert.ok(canceledLong?.detail?.endsWith('…'))
+})
+
+test('applyBotItems persists optional detail onto bound todos and settles on repeat polls', () => {
+  const legacy: Todo[] = [
+    todo('t1', {
+      botItem: {
+        botName: 'CEO',
+        itemNumber: 312,
+        uid: 'u-312',
+        status: 'needs_you',
+        title: '卡片紧凑化',
+        summary: '是否按方案 A 落地？',
+        updatedAt: 100
+      }
+    })
+  ]
+  const catalog: BotItemInfo[] = [
+    {
+      uid: 'u-312',
+      number: 312,
+      botName: 'CEO',
+      title: '卡片紧凑化',
+      status: 'needs_you',
+      summary: '是否按方案 A 落地？',
+      detail: '背景说明...\n\n是否按方案 A 落地？',
+      updatedAt: 100
+    }
+  ]
+
+  const first = applyBotItems(legacy, catalog, { autoTickOnItemDone: true, now: 500 })
+  assert.notEqual(first.todos, legacy)
+  assert.equal(first.todos[0].botItem?.detail, '背景说明...\n\n是否按方案 A 落地？')
+  // Status was already needs_you, so no duplicate needs_you alert on detail backfill.
+  assert.deepEqual(first.becameNeedsYou, [])
+
+  const second = applyBotItems(first.todos, catalog, { autoTickOnItemDone: true, now: 600 })
+  assert.equal(second.todos, first.todos)
+})

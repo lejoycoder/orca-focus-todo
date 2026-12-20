@@ -783,29 +783,41 @@ function sendBubble(state: UiState, todo: Todo, send: SendState): string {
   </div>`
 }
 
+function botItemTooltip(binding: BotItemBinding): string {
+  const headline = binding.title
+    ? `${binding.botName} #${binding.itemNumber} · ${binding.title}`
+    : `${binding.botName} #${binding.itemNumber}`
+  const body = binding.detail?.trim() || binding.summary?.trim()
+  return [headline, ...(body ? [body] : []), '点击打开对话'].join('\n')
+}
+
 function botItemStrip(todo: Todo): string {
   const binding = todo.botItem
   if (!binding) {
     return ''
   }
   const openLabel = `Open ${binding.botName} #${binding.itemNumber} chat`
+  const tooltip = botItemTooltip(binding)
   const status = binding.status
   const summaryHtml =
     binding.summary && (status === 'needs_you' || status === 'waiting' || status === 'canceled')
-      ? `<div class="bot-summary summary-${status}">${e(binding.summary)}</div>`
+      ? `<span class="bot-summary summary-${status}">${e(binding.summary)}</span>`
       : binding.autoTicked && todo.done
-        ? `<div class="bot-summary summary-done">${icon('circleCheck')}<span>Auto-ticked from ${e(binding.botName)} #${binding.itemNumber}</span></div>`
+        ? `<span class="bot-summary summary-done">${icon('circleCheck')}<span>Auto-ticked from ${e(binding.botName)} #${binding.itemNumber}</span></span>`
         : ''
-  return `<div class="bot-item-card${status ? ` card-status-${status}` : ''}">
-    <div class="bot-item-line">
-      <button class="bot-open grow" type="button" data-act="open-item" data-id="${e(todo.id)}" title="${e(openLabel)}" aria-label="${e(openLabel)}">
+  const unbindHtml =
+    todo.archivedAt === undefined
+      ? `<button class="bot-unbind" type="button" data-act="unbind-item" data-id="${e(todo.id)}" title="Unbind ${e(binding.botName)} #${binding.itemNumber}" aria-label="Unbind ${e(binding.botName)} #${binding.itemNumber}">${icon('close')}</button>`
+      : ''
+  return `<div class="bot-item-card${status ? ` card-status-${status}` : ''}${unbindHtml ? ' has-unbind' : ''}">
+    <button class="bot-open" type="button" data-act="open-item" data-id="${e(todo.id)}" title="${e(tooltip)}" aria-label="${e(openLabel)}">
+      <span class="bot-item-line">
         ${statusBadge(status)}
         <span class="bot-ref">${e(binding.botName)} #${binding.itemNumber}</span>
-        ${binding.title ? `<span class="bot-title grow truncate" title="${e(binding.title)}">${e(binding.title)}</span>` : '<span class="grow"></span>'}
-      </button>
-      ${todo.archivedAt === undefined ? `<button class="bot-unbind" type="button" data-act="unbind-item" data-id="${e(todo.id)}" title="Unbind ${e(binding.botName)} #${binding.itemNumber}" aria-label="Unbind ${e(binding.botName)} #${binding.itemNumber}">${icon('close')}</button>` : ''}
-    </div>
-    ${summaryHtml}
+      </span>
+      ${summaryHtml}
+    </button>
+    ${unbindHtml}
   </div>`
 }
 
@@ -868,11 +880,49 @@ function sendTooltipOf(todo: Todo): string {
   return '发给 Bot'
 }
 
-const FOLD_LINES = 8
-const FOLD_CHARS = 480
+const FOLD_LINES = 5
+const FOLD_LINE_UNITS = 42
+
+function charVisualUnits(char: string): number {
+  const cp = char.codePointAt(0) ?? 0
+  if (
+    cp >= 0x1100 &&
+    (cp <= 0x115f ||
+      cp === 0x2329 ||
+      cp === 0x232a ||
+      (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) ||
+      (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x1f300 && cp <= 0x1faff) ||
+      (cp >= 0x20000 && cp <= 0x3fffd))
+  ) {
+    return 2
+  }
+  return 1
+}
+
+/** Estimates rendered visual line count in a narrow (~360px) sidebar card body, counting CJK/fullwidth chars as 2 units. */
+export function estimateVisualLines(text: string): number {
+  if (!text) {
+    return 0
+  }
+  let lines = 0
+  for (const rawLine of text.split(/\r?\n/)) {
+    let units = 0
+    for (const ch of rawLine) {
+      units += charVisualUnits(ch)
+    }
+    lines += Math.max(1, Math.ceil(units / FOLD_LINE_UNITS))
+  }
+  return lines
+}
 
 export function isLong(text: string): boolean {
-  return text.split('\n').length > FOLD_LINES || text.length > FOLD_CHARS
+  return estimateVisualLines(text) > FOLD_LINES
 }
 
 export function row(
@@ -951,7 +1001,7 @@ export function row(
         ${action?.kind === 'menu' ? menu(state, todo) : ''}
       </div>
       <div class="md${folded ? ' folded' : ''}">${renderMarkdown(todo.text, { boxId: todo.id, readOnly: archived })}</div>
-      ${long ? `<button class="text-button fold-toggle" type="button" data-act="fold" data-id="${e(todo.id)}">${folded ? 'Show more' : 'Show less'}</button>` : ''}
+      ${long ? `<button class="text-button fold-toggle" type="button" data-act="fold" data-id="${e(todo.id)}" aria-expanded="${!folded}">${folded ? '展开' : '收起'}</button>` : ''}
       ${botItemStrip(todo)}
       ${botChatStrip(todo)}
       <div class="meta">${meta}</div>

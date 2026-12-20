@@ -152,6 +152,7 @@ export function parseBotItem(value: unknown): BotItemBinding | undefined {
       : undefined
   const title = word(raw.title)
   const summary = word(raw.summary)
+  const detail = word(raw.detail)
   const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : undefined
   const syncedAt = typeof raw.syncedAt === 'number' && Number.isFinite(raw.syncedAt) ? raw.syncedAt : undefined
   return {
@@ -163,6 +164,7 @@ export function parseBotItem(value: unknown): BotItemBinding | undefined {
     ...(status ? { status } : {}),
     ...(title ? { title } : {}),
     ...(summary ? { summary } : {}),
+    ...(detail ? { detail } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
     ...(syncedAt !== undefined ? { syncedAt } : {}),
     ...(raw.autoTicked === true ? { autoTicked: true } : {})

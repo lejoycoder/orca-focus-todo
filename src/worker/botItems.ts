@@ -10,6 +10,7 @@ const BOT_CHATS_TIMEOUT_MS = 6_000
 const ITEM_LIST_TIMEOUT_MS = 8_000
 const ITEM_SHOW_TIMEOUT_MS = 6_000
 const MAX_SUMMARY_LENGTH = 180
+const MAX_DETAIL_LENGTH = 800
 
 export interface LocalBot {
   id: string
@@ -46,6 +47,7 @@ export interface BotItemInfo {
   title: string
   status: BotItemStatus
   summary?: string
+  detail?: string
   chatId?: string
   chatTitle?: string
   updatedAt?: number
@@ -64,6 +66,20 @@ function cleanLine(text: string): string | undefined {
   return compact.length > MAX_SUMMARY_LENGTH ? `${compact.slice(0, MAX_SUMMARY_LENGTH - 1)}…` : compact
 }
 
+function cleanDetail(text: string): string | undefined {
+  const normalized = text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (!normalized) {
+    return undefined
+  }
+  return normalized.length > MAX_DETAIL_LENGTH ? `${normalized.slice(0, MAX_DETAIL_LENGTH - 1)}…` : normalized
+}
+
 function extractText(value: unknown): string | undefined {
   if (typeof value === 'string') {
     return cleanLine(value)
@@ -72,7 +88,7 @@ function extractText(value: unknown): string | undefined {
     return undefined
   }
   const obj = value as Record<string, unknown>
-  for (const key of ['text', 'prompt', 'message', 'summary'] as const) {
+  for (const key of ['question', 'text', 'prompt', 'message', 'summary'] as const) {
     if (typeof obj[key] === 'string') {
       const found = cleanLine(obj[key])
       if (found) {
@@ -89,6 +105,83 @@ function extractText(value: unknown): string | undefined {
     }
   }
   return undefined
+}
+
+function extractNeedsYouSummary(question: unknown, wait: unknown): string | undefined {
+  if (question && typeof question === 'object') {
+    const obj = question as Record<string, unknown>
+    if (Array.isArray(obj.decisions)) {
+      for (const decision of obj.decisions) {
+        if (decision && typeof decision === 'object') {
+          const d = decision as Record<string, unknown>
+          for (const key of ['question', 'prompt', 'text'] as const) {
+            if (typeof d[key] === 'string') {
+              const found = cleanLine(d[key])
+              if (found) {
+                return found
+              }
+            }
+          }
+        }
+      }
+    }
+    if (typeof obj.gist === 'string') {
+      const gist = cleanLine(obj.gist)
+      if (gist) {
+        return gist
+      }
+    }
+  }
+  return extractText(question) ?? extractText(wait)
+}
+
+function extractDetail(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    return cleanDetail(value)
+  }
+  if (!value || typeof value !== 'object') {
+    return undefined
+  }
+  const obj = value as Record<string, unknown>
+  if (typeof obj.text === 'string') {
+    const full = cleanDetail(obj.text)
+    if (full) {
+      return full
+    }
+  }
+  const parts: string[] = []
+  const pushUnique = (candidate: string | undefined) => {
+    if (!candidate) {
+      return
+    }
+    if (!parts.some((existing) => existing === candidate || existing.includes(candidate))) {
+      parts.push(candidate)
+    }
+  }
+  for (const key of ['gist', 'prompt', 'message', 'summary'] as const) {
+    if (typeof obj[key] === 'string') {
+      pushUnique(cleanDetail(obj[key]))
+    }
+  }
+  if (Array.isArray(obj.decisions)) {
+    for (const decision of obj.decisions) {
+      if (decision && typeof decision === 'object') {
+        const d = decision as Record<string, unknown>
+        for (const key of ['question', 'prompt', 'text'] as const) {
+          if (typeof d[key] === 'string') {
+            pushUnique(cleanDetail(d[key]))
+            break
+          }
+        }
+      }
+    }
+  }
+  if (Array.isArray(obj.questions)) {
+    for (const q of obj.questions) {
+      pushUnique(extractDetail(q))
+    }
+  }
+  return parts.length > 0 ? cleanDetail(parts.join('\n')) : undefined
 }
 
 function extractServer(raw: unknown): string | undefined {
@@ -338,12 +431,21 @@ export function parseBotItem(raw: unknown, fallbackBotName = ''): BotItemInfo | 
   const title = (typeof item.title === 'string' ? cleanLine(item.title) : undefined) ?? `Item #${number}`
   const summary =
     status === 'needs_you'
-      ? extractText(item.question) ?? extractText(item.wait)
+      ? extractNeedsYouSummary(item.question, item.wait)
       : status === 'waiting'
         ? extractText(item.wait)
         : status === 'canceled'
           ? extractText(item.closeNote)
           : undefined
+  const rawDetail =
+    status === 'needs_you'
+      ? extractDetail(item.question) ?? extractDetail(item.wait)
+      : status === 'waiting'
+        ? extractDetail(item.wait)
+        : status === 'canceled'
+          ? extractDetail(item.closeNote)
+          : undefined
+  const detail = rawDetail && rawDetail !== summary ? rawDetail : undefined
   const chat = item.chat && typeof item.chat === 'object' ? (item.chat as Record<string, unknown>) : null
   const chatId = typeof chat?.id === 'string' && chat.id.trim() ? chat.id.trim() : undefined
   const chatTitle = typeof chat?.title === 'string' ? stripBotChatTitlePrefix(cleanLine(chat.title)) : undefined
@@ -360,6 +462,7 @@ export function parseBotItem(raw: unknown, fallbackBotName = ''): BotItemInfo | 
     title,
     status,
     ...(summary ? { summary } : {}),
+    ...(detail ? { detail } : {}),
     ...(chatId ? { chatId } : {}),
     ...(chatTitle ? { chatTitle } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
@@ -583,6 +686,7 @@ export function applyBotItems(
       binding.status === found.status &&
       binding.title === found.title &&
       binding.summary === found.summary &&
+      binding.detail === found.detail &&
       binding.updatedAt === found.updatedAt &&
       binding.autoTicked === autoTickedFlag
 
@@ -599,6 +703,7 @@ export function applyBotItems(
       status: found.status,
       title: found.title,
       ...(found.summary ? { summary: found.summary } : {}),
+      ...(found.detail ? { detail: found.detail } : {}),
       ...(found.updatedAt !== undefined ? { updatedAt: found.updatedAt } : {}),
       syncedAt: options.now,
       ...(autoTickedFlag ? { autoTicked: true } : {})

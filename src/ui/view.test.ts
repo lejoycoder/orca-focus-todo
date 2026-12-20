@@ -13,7 +13,19 @@ import {
   startSendBubble,
   type UiState
 } from './state.ts'
-import { ageOf, composer, filterPopover, header, isLong, list, listsPopover, slashMenu, toast, truncateChatTitle } from './view.ts'
+import {
+  ageOf,
+  composer,
+  estimateVisualLines,
+  filterPopover,
+  header,
+  isLong,
+  list,
+  listsPopover,
+  slashMenu,
+  toast,
+  truncateChatTitle
+} from './view.ts'
 
 const NOW = 10 * 24 * 60 * 60_000
 const minutes = (n: number) => NOW - n * 60_000
@@ -120,7 +132,8 @@ test('the list menu has no agent skill, inbox, or Obsidian vault controls, and o
   assert.ok(!html.includes('list-project-edit'))
 })
 
-test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summary, and unbind button', () => {
+test('a card shows compact Bot Item badge + Bot #num without redundant title, wraps summary inside open-item with full tooltip, and keeps unbind sibling', () => {
+  const fullDetail = '背景：360px 侧边栏需要保持紧凑。\n问题：Approve PR #1 with full details?'
   const todos: Todo[] = [
     {
       id: 'n1',
@@ -135,7 +148,8 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summ
         chatId: 'c-276',
         status: 'needs_you',
         title: 'Focus Todo <MVP>',
-        summary: 'Approve PR #1?'
+        summary: 'Approve PR #1?',
+        detail: fullDetail
       }
     },
     {
@@ -149,7 +163,8 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summ
         uid: 'u-42',
         status: 'waiting',
         title: 'Wait run',
-        summary: 'Wait for 23:30 cron'
+        summary: 'Wait for 23:30 cron',
+        detail: 'Wait for 23:30 cron'
       }
     },
     {
@@ -173,20 +188,33 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summ
   // Needs you pinned under Needs you group heading with jump anchor.
   assert.ok(html.startsWith('<ul class="rows"><li class="group-label group-needs-you" data-section="needs-you" role="presentation">Needs you<span class="count">1</span></li>'))
   assert.ok(html.indexOf('data-id="n1"') < html.indexOf('Everything else'))
-  // Status badge, Bot #num, and title are unified inside one open-item button; unbind-item stays a sibling button.
-  const openBtnMatch = html.match(/<div class="bot-item-line">\s*(<button\b[^>]*data-act="open-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*(<button\b[^>]*data-act="unbind-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*<\/div>/)
-  assert.ok(openBtnMatch, 'expected .bot-item-line to have open-item button followed by sibling unbind-item button')
-  const [, openBtnHtml, unbindBtnHtml] = openBtnMatch
+  // Whole clickable Bot Item block: open-item button wraps both .bot-item-line (badge + Bot #num only, no redundant title)
+  // and .bot-summary, while unbind-item stays a sibling button outside open-item.
+  const cardMatch = html.match(
+    /<div class="bot-item-card card-status-needs_you has-unbind">\s*(<button\b[^>]*data-act="open-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*(<button\b[^>]*data-act="unbind-item" data-id="n1"[^>]*>[\s\S]*?<\/button>)\s*<\/div>/
+  )
+  assert.ok(cardMatch, 'expected .bot-item-card to have whole-block open-item button followed by sibling unbind-item button')
+  const [, openBtnHtml, unbindBtnHtml] = cardMatch
   assert.ok(openBtnHtml.includes('type="button"'))
-  assert.ok(openBtnHtml.includes('title="Open CEO #276 chat"'))
   assert.ok(openBtnHtml.includes('aria-label="Open CEO #276 chat"'))
+  assert.ok(
+    openBtnHtml.includes(`title="CEO #276 · Focus Todo &lt;MVP&gt;\n${fullDetail}\n点击打开对话"`)
+  )
   assert.ok(openBtnHtml.includes('bot-badge status-needs_you">Needs you</span>'))
-  assert.ok(openBtnHtml.includes('CEO #276'))
-  assert.ok(openBtnHtml.includes('Focus Todo &lt;MVP&gt;'))
+  assert.ok(openBtnHtml.includes('<span class="bot-ref">CEO #276</span>'))
+  // Redundant .bot-title is omitted from the first line (full title lives in the tooltip).
+  assert.ok(!openBtnHtml.includes('class="bot-title'))
+  assert.ok(!openBtnHtml.includes('>Focus Todo &lt;MVP&gt;<'))
+  // .bot-summary is inside open-item so clicking the summary text jumps straight to chat.
+  assert.ok(openBtnHtml.includes('<span class="bot-summary summary-needs_you">Approve PR #1?</span>'))
   assert.ok(!openBtnHtml.includes('unbind-item'))
   assert.ok(unbindBtnHtml.includes('type="button"'))
   assert.ok(unbindBtnHtml.includes('data-act="unbind-item" data-id="n1"'))
-  assert.ok(html.includes('Approve PR #1?'))
+
+  // When detail equals summary, tooltip does not duplicate the text.
+  assert.ok(html.includes('title="小星 #42 · Wait run\nWait for 23:30 cron\n点击打开对话"'))
+  assert.equal(count(html, 'Wait for 23:30 cron'), 2) // once in title tooltip, once in .bot-summary
+
   // Row menu for a bound to-do offers Change/Unbind.
   const menuHtml = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, view: 'all' }, row: { kind: 'menu', id: 'n1' } }), NOW)
   assert.ok(menuHtml.includes('data-act="bind" data-id="n1"'))
@@ -198,10 +226,32 @@ test('a card shows its bound Bot Item badge, jumpable Bot #num pill, title, summ
   assert.ok(!menuHtml.includes('Copy item:'))
   // Waiting summary.
   assert.ok(html.includes('bot-badge status-waiting">Waiting</span>'))
-  assert.ok(html.includes('Wait for 23:30 cron'))
-  // Auto-ticked completion hint.
+  assert.ok(html.includes('<span class="bot-summary summary-waiting">Wait for 23:30 cron</span>'))
+  // Auto-ticked completion hint stays inside open-item with icon + label.
   assert.ok(html.includes('bot-badge status-done">Done</span>'))
+  assert.ok(html.includes('class="bot-summary summary-done"'))
   assert.ok(html.includes('Auto-ticked from Turtle #9'))
+  assert.ok(html.includes('title="Turtle #9 · Shipped build\n点击打开对话"'))
+  // Archived bound card omits unbind button and .has-unbind class while keeping open-item clickable.
+  const archivedHtml = list(
+    stateOf({
+      todos: [
+        {
+          id: 'arch-item',
+          text: 'Archived bound',
+          done: true,
+          archivedAt: NOW,
+          createdAt: NOW,
+          botItem: { botName: 'CEO', itemNumber: 77, status: 'canceled', title: 'Old item', summary: 'No longer needed' }
+        }
+      ],
+      prefs: { ...DEFAULT_PREFS, view: 'archived' }
+    }),
+    NOW
+  )
+  assert.ok(archivedHtml.includes('<div class="bot-item-card card-status-canceled">'))
+  assert.ok(archivedHtml.includes('data-act="open-item" data-id="arch-item"'))
+  assert.ok(!archivedHtml.includes('data-act="unbind-item"'))
   // No legacy Send-to-agent button.
   assert.ok(!html.includes('data-act="send"'))
   assert.ok(!html.includes('copy-handoff'))
@@ -1114,4 +1164,80 @@ test('header quick Today-done toggle, filter popover completion-time section, an
   assert.ok(normalExpanded.includes('data-id="done-legacy"'))
   assert.ok(normalExpanded.includes('今天 10:15 完成'))
   assert.ok(normalExpanded.includes('12-19 18:20 完成'))
+})
+
+test('narrow-sidebar CJK-aware visual line estimation folds cards > 5 lines with 展开/收起 and keeps short cards unfolded', () => {
+  assert.equal(estimateVisualLines(''), 0)
+  assert.equal(isLong(''), false)
+
+  // Short Chinese & English <= 5 visual lines stay unfolded.
+  assert.equal(estimateVisualLines('修复激光标定漂移'), 1)
+  assert.equal(isLong('修复激光标定漂移'), false)
+  assert.equal(estimateVisualLines('行1\n行2\n行3\n行4\n行5'), 5)
+  assert.equal(isLong('行1\n行2\n行3\n行4\n行5'), false)
+  assert.equal(estimateVisualLines('汉'.repeat(100)), 5)
+  assert.equal(isLong('汉'.repeat(100)), false)
+  assert.equal(estimateVisualLines('a'.repeat(200)), 5)
+  assert.equal(isLong('a'.repeat(200)), false)
+
+  // > 5 lines (including blank lines or CRLF) or single long CJK/ASCII paragraph folds.
+  assert.equal(estimateVisualLines('1\n2\n3\n4\n5\n6'), 6)
+  assert.equal(isLong('1\n2\n3\n4\n5\n6'), true)
+  assert.equal(estimateVisualLines('1\r\n2\r\n3\r\n4\r\n5\r\n6'), 6)
+  assert.equal(estimateVisualLines('第一段\n\n第二段\n\n第三段\n第四行'), 6)
+  assert.equal(isLong('第一段\n\n第二段\n\n第三段\n第四行'), true)
+  assert.ok(estimateVisualLines('测'.repeat(115)) > 5)
+  assert.equal(isLong('测'.repeat(115)), true)
+  assert.ok(estimateVisualLines('a'.repeat(230)) > 5)
+  assert.equal(isLong('a'.repeat(230)), true)
+
+  const todos: Todo[] = [
+    { id: 'short-1', text: '常规短任务\n第二行说明', done: false, createdAt: NOW },
+    {
+      id: 'long-multi',
+      text: '长待办标题\n- [ ] 检查步骤一\n- [ ] 检查步骤二\n- [ ] 检查步骤三\n- [ ] 检查步骤四\n- [ ] 检查步骤五',
+      done: false,
+      createdAt: NOW
+    },
+    {
+      id: 'long-zh-para',
+      text: '排查激光切割产线在连续运行四小时后出现的振镜温漂问题，需要对比标定前后各工位样本偏移量，确认补偿系数是否正确下发到下位机并记录每次温度采样数据以便后续回归验证和产线验收使用，确保白班与夜班切换时无需人工重新标定。',
+      done: false,
+      createdAt: NOW
+    }
+  ]
+
+  const rowChunk = (html: string, id: string) =>
+    html.split('<li class="row').find((part) => part.includes(`data-id="${id}"`)) ?? ''
+
+  const collapsed = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, sort: 'manual' } }), NOW)
+  // Short card has no fold button and no .folded class.
+  const shortRow = rowChunk(collapsed, 'short-1')
+  assert.ok(shortRow.includes('<div class="md">'))
+  assert.ok(!shortRow.includes('md folded'))
+  assert.ok(!shortRow.includes('data-act="fold"'))
+
+  // Multi-line long card (> 5 lines) folds by default with 展开 button & aria-expanded="false", and keeps checkboxes interactive.
+  const multiRow = rowChunk(collapsed, 'long-multi')
+  assert.ok(multiRow.includes('<div class="md folded">'))
+  assert.ok(multiRow.includes('type="checkbox" data-act="box" data-box="0" data-id="long-multi"'))
+  assert.ok(!multiRow.includes('disabled'))
+  assert.ok(multiRow.includes('data-act="fold" data-id="long-multi" aria-expanded="false">展开</button>'))
+  assert.ok(!multiRow.includes('Show more'))
+
+  // Single long Chinese paragraph (~112+ chars) also folds by default.
+  const paraRow = rowChunk(collapsed, 'long-zh-para')
+  assert.ok(paraRow.includes('<div class="md folded">'))
+  assert.ok(paraRow.includes('data-act="fold" data-id="long-zh-para" aria-expanded="false">展开</button>'))
+
+  // Expanded state removes .folded and switches button to 收起 with aria-expanded="true".
+  const expanded = list(
+    stateOf({ todos, prefs: { ...DEFAULT_PREFS, sort: 'manual' }, expanded: ['long-multi'] }),
+    NOW
+  )
+  const expandedMulti = rowChunk(expanded, 'long-multi')
+  assert.ok(expandedMulti.includes('<div class="md">'))
+  assert.ok(!expandedMulti.includes('md folded'))
+  assert.ok(expandedMulti.includes('data-act="fold" data-id="long-multi" aria-expanded="true">收起</button>'))
+  assert.ok(!expandedMulti.includes('Show less'))
 })

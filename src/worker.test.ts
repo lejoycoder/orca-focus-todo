@@ -646,6 +646,63 @@ test('polls local Bot Items, notifies once on needs_you, updates status bar, and
   })
 })
 
+test('worker Bot Item polling stores decisions[0].question as summary and full question.text as detail in store.json', async () => {
+  await withStoreDir(async (storeDir) => {
+    const fullText = '背景说明：360px 窄栏卡片太高。\n\n详细对比：'.padEnd(210, '说')
+    const cli: OrcaCli = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { bots: [{ id: 'b-ceo', name: 'CEO', agent: 'antigravity', paused: false }] }
+      }
+      if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
+        return {
+          botId: 'b-ceo',
+          botName: 'CEO',
+          items: [
+            {
+              uid: 'u-312',
+              number: 312,
+              owner: { botId: 'b-ceo', name: 'CEO' },
+              title: 'Focus Todo 卡片紧凑化',
+              status: 'needs_you',
+              question: {
+                gist: '请确认卡片紧凑化方案',
+                text: fullText,
+                decisions: [{ question: '是否按方案 A 落地？' }]
+              },
+              updatedAt: 50
+            }
+          ]
+        }
+      }
+      return {}
+    }
+
+    const bound: Todo[] = [
+      {
+        id: 't-312',
+        text: '卡片紧凑化',
+        done: false,
+        createdAt: 1,
+        botItem: { botName: 'CEO', itemNumber: 312, uid: 'u-312', status: 'in_progress', title: 'Focus Todo 卡片紧凑化' }
+      }
+    ]
+    const host = mockHost({ storage: { todos: bound as never } })
+    const handle = createWorker(cli, quiet(storeDir))
+    const worker = await mountWorker(handle, { host })
+
+    await handle.look()
+    await settle()
+
+    const disk = await readStoreFile(storeDir)
+    assert.equal(disk?.todos[0].botItem?.summary, '是否按方案 A 落地？')
+    assert.equal(disk?.todos[0].botItem?.detail, fullText)
+    assert.deepEqual(host.callsOf('notifications.show'), [
+      { title: 'Bot item needs you', body: 'CEO #312: 是否按方案 A 落地？' }
+    ])
+    await worker.deactivate()
+  })
+})
+
 test('with autoTickOnItemDone off, bound item reaching done updates badge without ticking the to-do', async () => {
   await withStoreDir(async (storeDir) => {
     const doneCli: OrcaCli = async (args) => {

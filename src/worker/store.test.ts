@@ -98,6 +98,13 @@ test('parseStore and normalizeStore preserve bot, botChat, and legacy project fi
           chatId: 'c-legacy',
           sentAt: 34567,
           autoBindSuppressed: false
+        },
+        botItem: {
+          botName: 'CEO',
+          itemNumber: 312,
+          status: 'needs_you',
+          summary: '是否按方案 A 落地？',
+          detail: '第一行说明\n第二行详情'
         }
       }
     ],
@@ -124,6 +131,13 @@ test('parseStore and normalizeStore preserve bot, botChat, and legacy project fi
     botName: 'CEO',
     chatId: 'c-legacy',
     sentAt: 34567
+  })
+  assert.deepEqual(normalized.todos[2].botItem, {
+    botName: 'CEO',
+    itemNumber: 312,
+    status: 'needs_you',
+    summary: '是否按方案 A 落地？',
+    detail: '第一行说明\n第二行详情'
   })
   assert.equal(storeSignature(normalized), storeSignature(parseStore(JSON.parse(storeSignature(normalized)))))
 })

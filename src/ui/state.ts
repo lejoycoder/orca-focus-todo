@@ -545,6 +545,7 @@ export function bindingFromItem(item: BotItemInfo, now: number): BotItemBinding 
     status: item.status,
     title: item.title,
     ...(item.summary ? { summary: item.summary } : {}),
+    ...(item.detail ? { detail: item.detail } : {}),
     ...(item.updatedAt !== undefined ? { updatedAt: item.updatedAt } : {}),
     syncedAt: now
   }
