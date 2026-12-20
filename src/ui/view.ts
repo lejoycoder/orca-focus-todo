@@ -2,6 +2,12 @@
 // DOM, so every region is unit-tested in Node. Whatever comes from a task or from Orca is
 // escaped; controls say what they do with `data-act` (a click) or `data-input` (a value), which
 // src/ui/main.ts turns into state changes.
+import {
+  doneFilterSummary,
+  doneTimeBounds,
+  formatDoneAt,
+  formatDoneAtFull
+} from '../core/doneFilter.ts'
 import { linksOf, type LinkKind } from '../core/links.ts'
 import { escapeHtml, renderMarkdown } from '../core/markdownHtml.ts'
 import { HUE_LABELS, HUES } from '../core/palette.ts'
@@ -15,6 +21,7 @@ import {
   PRIORITY_LABELS,
   priorityOf,
   sameLocalBot,
+  stripBotChatTitlePrefix,
   tagsOf,
   taskProgress,
   titleOf
@@ -28,6 +35,9 @@ import {
   canContinueTodoChat,
   currentList,
   DEFAULT_TITLE,
+  DONE_RANGE_LABELS,
+  DONE_RANGES,
+  doneFilterOf,
   DUE_FILTER_LABELS,
   DUE_FILTERS,
   filterBotChats,
@@ -37,17 +47,20 @@ import {
   initialSendBot,
   inView,
   isDoneExpanded,
+  isDoneFilterActive,
   isFiltered,
   listTodos,
   MAX_TITLE_LENGTH,
   NO_BOT,
   SORT_LABELS,
   SORTS,
+  visibleDoneByRange,
   visibleDoneTodos,
   visibleOpenTodos,
   visibleTodos,
   type BindChatState,
   type BindState,
+  type DoneRange,
   type SendState,
   type Sort,
   type TaskForm,
@@ -139,9 +152,42 @@ function filterGroup(title: string, group: string, allOn: boolean, noneOn: boole
     </div>${items}`
 }
 
-export function filterPopover(state: UiState): string {
+function doneDateInputs(state: UiState, scope: 'popover' | 'bar', now: number): string {
+  const bounds = doneTimeBounds(doneFilterOf(state), now)
+  const hint =
+    bounds.swapped && bounds.from && bounds.to
+      ? `<div class="done-range-hint">已按 ${e(bounds.from)} ~ ${e(bounds.to)} 匹配</div>`
+      : ''
+  return `<div class="done-date-range">
+      <input class="field date-sm${state.doneFrom ? '' : ' unset'}" type="date" data-input="done-from" data-scope="${scope}" value="${e(state.doneFrom)}" aria-label="开始日期">
+      <span class="done-date-sep" aria-hidden="true">~</span>
+      <input class="field date-sm${state.doneTo ? '' : ' unset'}" type="date" data-input="done-to" data-scope="${scope}" value="${e(state.doneTo)}" aria-label="结束日期">
+    </div>${hint}`
+}
+
+export function filterPopover(state: UiState, now = Date.now()): string {
   const { hiddenBots, hiddenPriorities } = state.prefs
   const todos = listTodos(state)
+  const doneActive = isDoneFilterActive(state)
+  const showDateInputs = state.doneRange === 'range' || Boolean(state.doneFrom.trim() || state.doneTo.trim())
+  const doneGroup = `<div class="menu-head">
+      <span class="menu-title">完成时间</span>
+      <button class="text-button" type="button" data-act="done-range-clear" ${doneActive ? '' : 'disabled'}>清除</button>
+    </div>
+    <div class="done-filter-section">
+      <div class="done-preset-pills" role="group" aria-label="完成时间筛选">
+        ${DONE_RANGES.map(
+          (mode) =>
+            `<button class="done-preset-pill${state.doneRange === mode ? ' active' : ''}" type="button" data-act="filter-done-range" data-value="${mode}" aria-pressed="${state.doneRange === mode}">${DONE_RANGE_LABELS[mode]}</button>`
+        ).join('')}
+      </div>
+      ${showDateInputs ? doneDateInputs(state, 'popover', now) : ''}
+      <label class="done-archived-check">
+        <input type="checkbox" data-input="done-include-archived"${state.prefs.includeArchivedDone ? ' checked' : ''}>
+        <span>包含已归档任务</span>
+      </label>
+    </div>
+    <div class="menu-rule"></div>`
   const bots = filterBots(todos)
   const shownBots = bots.filter((name) => !hiddenBots.includes(name))
   const botGroup =
@@ -194,7 +240,10 @@ export function filterPopover(state: UiState): string {
     (due) =>
       `<button class="menu-item check-item" type="button" role="menuitemradio" aria-checked="${state.prefs.due === due}" data-act="filter-due" data-value="${due}"><span class="tick">${state.prefs.due === due ? icon('check') : ''}</span>${icon('calendar', 'lead')}<span class="grow">${DUE_FILTER_LABELS[due]}</span></button>`
   ).join('')}`
-  return `<div class="popover filter-popover" role="menu">${botGroup}${priorityGroup}${tagGroup}${dueGroup}</div>`
+  const resetFooter = isFiltered(state)
+    ? `<div class="menu-rule"></div><button class="menu-item filter-reset-btn" type="button" data-act="filter-reset-all">${icon('undo', 'lead')}<span class="grow">重置全部筛选</span></button>`
+    : ''
+  return `<div class="popover filter-popover" role="menu">${doneGroup}${botGroup}${priorityGroup}${tagGroup}${dueGroup}${resetFooter}</div>`
 }
 
 interface OpenListCounts {
@@ -290,8 +339,10 @@ function categoryBar(state: UiState, openCounts: OpenListCounts): string {
 
 export function header(state: UiState, now: number): string {
   const openCounts = openCountsByList(state.todos)
+  const doneActive = isDoneFilterActive(state)
+  const todayActive = state.doneRange === 'today'
   const needsYouCount =
-    state.prefs.view === 'archived' ? 0 : visibleOpenTodos(state, dayOf(now)).filter(needsYou).length
+    state.prefs.view === 'archived' || doneActive ? 0 : visibleOpenTodos(state, dayOf(now)).filter(needsYou).length
   const filtered = isFiltered(state)
   const filterOpen = state.popover === 'filter'
   const sortOpen = state.popover === 'sort'
@@ -299,6 +350,7 @@ export function header(state: UiState, now: number): string {
     needsYouCount > 0
       ? `<button class="needs-you-pill" type="button" data-act="jump-needs-you" title="定位到等你拍板任务" aria-label="${needsYouCount} 等你拍板"><span class="truncate">${needsYouCount} 等你拍板</span></button>`
       : ''
+  const todayBtnLabel = todayActive ? '退出今天完成筛选' : '只看今天完成的任务'
   return `<div class="header">
     <div class="header-top">
       <div class="header-brand">
@@ -308,12 +360,13 @@ export function header(state: UiState, now: number): string {
       <div class="header-tools">
         ${iconButton('sort-toggle', 'sort', `Sort: ${SORT_LABELS[state.prefs.sort]}`, `aria-expanded="${sortOpen}"`)}
         ${iconButton('search-toggle', 'search', state.searching ? 'Close search' : 'Search', `aria-expanded="${state.searching}"`)}
-        ${iconButton('filter-toggle', 'filter', filtered ? 'Filter (active)' : 'Filter', `aria-expanded="${filterOpen}" ${filtered ? 'data-on="true"' : ''}`)}
+        ${iconButton('filter-toggle', 'filter', filtered ? 'Filter (active)' : 'Filter', `aria-expanded="${filterOpen}"${filtered ? ' data-on="true"' : ''}`)}
+        <button class="done-today-btn" type="button" data-act="done-today-toggle" aria-pressed="${todayActive}"${todayActive ? ' data-on="true"' : ''} title="${todayBtnLabel}" aria-label="${todayActive ? '退出今天完成筛选' : '今天完成'}">${icon('circleCheck')}<span>今日</span></button>
         ${iconButton('bot-refresh', 'refresh', state.botItemsLoading ? 'Refreshing Bots…' : 'Refresh Bots & Items', state.botItemsLoading ? 'disabled' : '', state.botItemsLoading ? 'spin' : '')}
         <button class="add-primary-btn${state.adding ? ' active' : ''}" type="button" data-act="add-toggle" title="${state.adding ? 'Close' : 'New to-do'}" aria-label="${state.adding ? 'Close' : 'New to-do'}" aria-expanded="${state.adding}">${icon(state.adding ? 'close' : 'plus')}<span>${state.adding ? '关闭' : '新建'}</span></button>
       </div>
       ${sortOpen ? sortPopover(state) : ''}
-      ${filterOpen ? filterPopover(state) : ''}
+      ${filterOpen ? filterPopover(state, now) : ''}
     </div>
     ${categoryBar(state, openCounts)}
   </div>`
@@ -612,7 +665,7 @@ function botChatPicker(state: UiState, todo: Todo, bindChat: BindChatState, now:
           !todo.botChat.server &&
           todo.botChat.chatId === chat.id &&
           sameLocalBot({ name: todo.botChat.botName, id: todo.botChat.botId }, { name: chat.botName, id: chat.botId })
-        const displayTitle = chat.title?.trim() || (chat.home ? 'Home' : chat.id)
+        const displayTitle = stripBotChatTitlePrefix(chat.title) || (chat.home ? 'Home' : chat.id)
         const redundantHomeTitle = chat.home === true && displayTitle.toLowerCase() === 'home'
         const age = chat.lastActivityAt !== undefined ? `<span class="chat-age">${e(ageOf(chat.lastActivityAt, now))}</span>` : ''
         return `<button class="bind-option${selected ? ' selected' : ''}" type="button" role="option" aria-selected="${selected}" data-act="bind-chat-pick" data-id="${e(todo.id)}" data-bot-name="${e(chat.botName)}" data-chat-id="${e(chat.id)}" title="${e(`${chat.botName} · ${displayTitle}`)}">
@@ -677,7 +730,7 @@ function sendBubble(state: UiState, todo: Todo, send: SendState): string {
   const selectedKey = send.bot ? botOptionKey(send.bot).toLowerCase() : ''
   const continuable = canContinueTodoChat(todo, send.bot)
   const isExisting = continuable && send.mode === 'existing'
-  const boundChatTitle = todo.botChat?.title?.trim() || '当前对话'
+  const boundChatTitle = stripBotChatTitlePrefix(todo.botChat?.title) || '当前对话'
 
   const targetSection =
     !send.picking && send.bot
@@ -786,7 +839,7 @@ function botChatStrip(todo: Todo): string {
   if (!chat || isBotChatCoveredByItem(todo)) {
     return ''
   }
-  const chatTitle = chat.title?.trim()
+  const chatTitle = stripBotChatTitlePrefix(chat.title)
   const suffix = chatTitle ? truncateChatTitle(chatTitle) : '新聊天'
   const label = chat.server ? `${chat.botName} (${chat.server}) · ${suffix}` : `${chat.botName} · ${suffix}`
   const tip = chat.server
@@ -806,7 +859,7 @@ function botChatStrip(todo: Todo): string {
 function sendTooltipOf(todo: Todo): string {
   const target = initialSendBot(todo)
   if (target && canContinueTodoChat(todo, target) && todo.botChat) {
-    const chatTitle = todo.botChat.title?.trim()
+    const chatTitle = stripBotChatTitlePrefix(todo.botChat.title)
     return chatTitle ? `续发到 ${todo.botChat.botName} · ${chatTitle}` : `续发到 ${todo.botChat.botName} 对话`
   }
   if (target) {
@@ -822,7 +875,12 @@ export function isLong(text: string): boolean {
   return text.split('\n').length > FOLD_LINES || text.length > FOLD_CHARS
 }
 
-export function row(state: UiState, todo: Todo, now: number, options: { showListChip?: boolean } = {}): string {
+export function row(
+  state: UiState,
+  todo: Todo,
+  now: number,
+  options: { showListChip?: boolean; showArchivedBadge?: boolean; showGrip?: boolean } = {}
+): string {
   const action = state.row?.id === todo.id ? state.row : null
   if (action?.kind === 'edit') {
     return `<li class="row editing priority-${priorityOf(todo)}" data-id="${e(todo.id)}">${taskForm(state, action.form, 'edit')}</li>`
@@ -831,6 +889,7 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
   const title = titleOf(todo)
   const priority = priorityOf(todo)
   const archived = todo.archivedAt !== undefined
+  const showGrip = options.showGrip ?? !archived
   const progress = taskProgress(todo.text)
   const due = todo.due && !todo.done ? dueStatus(todo.due, today) : null
   const listTitle = state.prefs.lists.find((candidate) => candidate.id === (todo.list ?? DEFAULT_LIST))?.title ?? ''
@@ -838,6 +897,10 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
   const meta = [
     showListChip
       ? `<span class="meta-item list-chip" title="${e(listTitle)}">${icon('list')}<span class="truncate">${e(listTitle)}</span></span>`
+      : '',
+    archived && options.showArchivedBadge ? '<span class="meta-item archived-badge">已归档</span>' : '',
+    todo.done && todo.doneAt !== undefined
+      ? `<span class="meta-item done-time" title="${e(formatDoneAtFull(todo.doneAt))}">${icon('circleCheck')}${e(formatDoneAt(todo.doneAt, now))}</span>`
       : '',
     priority === 'none'
       ? ''
@@ -879,7 +942,7 @@ export function row(state: UiState, todo: Todo, now: number, options: { showList
     .join(' ')
   const sendTip = sendTooltipOf(todo)
   return `<li class="${classes}" data-id="${e(todo.id)}">
-    ${archived ? '<span class="grip-space"></span>' : `<span class="grip" draggable="true" role="button" tabindex="0" data-drag="${e(todo.id)}" title="Drag to re-order (or focus and press ↑ ↓)" aria-label="Re-order &quot;${e(title)}&quot;: drag, or press the up and down arrow keys">${icon('grip')}</span>`}
+    ${showGrip ? `<span class="grip" draggable="true" role="button" tabindex="0" data-drag="${e(todo.id)}" title="Drag to re-order (or focus and press ↑ ↓)" aria-label="Re-order &quot;${e(title)}&quot;: drag, or press the up and down arrow keys">${icon('grip')}</span>` : '<span class="grip-space"></span>'}
     <div class="row-main">
       <div class="row-actions anchor">
         ${archived ? '' : `<button class="icon-button send-trigger${action?.kind === 'send' ? ' active' : ''}" type="button" data-act="send-toggle" data-id="${e(todo.id)}" aria-expanded="${action?.kind === 'send'}" title="${e(sendTip)}" aria-label="${e(sendTip)}">${icon('send')}</button>`}
@@ -928,6 +991,32 @@ function doneSectionParts(state: UiState, doneTodos: readonly Todo[], doneOpen: 
   return parts
 }
 
+const BAR_DONE_PRESETS: readonly Exclude<DoneRange, 'any'>[] = ['today', 'yesterday', '7d', 'range']
+
+function doneFilterBanner(state: UiState, matchedCount: number, now: number): string {
+  const filter = doneFilterOf(state)
+  const summary = doneFilterSummary(filter, now)
+  const presets = BAR_DONE_PRESETS.map(
+    (mode) =>
+      `<button class="done-bar-preset${state.doneRange === mode ? ' active' : ''}" type="button" data-act="filter-done-range" data-value="${mode}" aria-pressed="${state.doneRange === mode}">${DONE_RANGE_LABELS[mode]}</button>`
+  ).join('')
+  return `<div class="done-filter-bar">
+    <div class="done-filter-bar-top">
+      <span class="done-filter-summary">
+        ${icon('circleCheck')}
+        <span class="truncate">完成时间：<strong>${e(summary)}</strong></span>
+        <span class="count">${matchedCount} 项</span>
+      </span>
+      <span class="done-filter-bar-actions">
+        <button class="done-bar-chip${state.prefs.includeArchivedDone ? ' active' : ''}" type="button" data-act="done-archived-toggle" aria-pressed="${state.prefs.includeArchivedDone}" title="切换是否包含已归档任务">含已归档</button>
+        <button class="text-button" type="button" data-act="done-range-clear" title="清除完成时间筛选，恢复常规视图">清除</button>
+      </span>
+    </div>
+    <div class="done-filter-bar-presets" role="group" aria-label="切换完成时间范围">${presets}</div>
+    ${state.doneRange === 'range' ? doneDateInputs(state, 'bar', now) : ''}
+  </div>`
+}
+
 export function list(state: UiState, now: number): string {
   const today = dayOf(now)
   const heading = (text: string, count?: number, extraClass = '', extraAttr = '') =>
@@ -944,6 +1033,19 @@ export function list(state: UiState, now: number): string {
       ${icon(narrowed ? 'search' : 'circleCheck', 'empty-icon')}
       <div class="empty-title">${narrowed ? 'No match' : EMPTY.archived.title}</div>
       <div class="empty-detail">${narrowed ? 'No to-do matches the search and filters.' : EMPTY.archived.detail}</div>
+    </div>`
+  }
+
+  if (isDoneFilterActive(state)) {
+    const matched = visibleDoneByRange(state, now)
+    const banner = doneFilterBanner(state, matched.length, now)
+    if (matched.length > 0) {
+      return `${banner}<ul class="rows">${matched.map((todo) => row(state, todo, now, { showArchivedBadge: true, showGrip: false })).join('')}</ul>`
+    }
+    return `${banner}<div class="empty">
+      ${icon('circleCheck', 'empty-icon')}
+      <div class="empty-title">该时间段暂无已完成任务</div>
+      <div class="empty-detail">${state.prefs.includeArchivedDone ? '可切换其他时间范围或清除筛选。' : '可尝试开启「含已归档」或调整时间范围。'}</div>
     </div>`
   }
 

@@ -933,3 +933,185 @@ test('botChatStrip truncates long Chinese, unbroken English, and remote chat tit
   assert.ok(html.includes('<span class="bot-chat-label truncate">小星 · 短标题测试</span>'))
   assert.ok(html.includes(`title="打开 小星 对话：${shortTitle}"`))
 })
+
+test('botChatStrip, send tooltip, send bubble, and botChatPicker strip legacy focus-todo: / todo: prefixes so 12-char truncation shows real title', () => {
+  const todos: Todo[] = [
+    {
+      id: 'legacy-prefix-zh',
+      text: '历史带前缀任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: '小星', id: 'b-star' },
+      botChat: {
+        botName: '小星',
+        botId: 'b-star',
+        chatId: 'c-legacy',
+        title: 'focus-todo: 激光切割项目样本匹配有问题，调用了没有的过程函数',
+        sentAt: NOW
+      }
+    },
+    {
+      id: 'todo-prefix-short',
+      text: '短前缀任务',
+      done: false,
+      createdAt: NOW,
+      bot: { name: 'CEO', id: 'b-ceo' },
+      botChat: {
+        botName: 'CEO',
+        botId: 'b-ceo',
+        chatId: 'c-todo',
+        title: 'todo: 完成时间筛选',
+        sentAt: NOW
+      }
+    }
+  ]
+
+  const html = list(stateOf({ todos, prefs: { ...DEFAULT_PREFS, sort: 'manual' } }), NOW)
+  // Card backlink truncates the REAL title directly (not wasted on `focus-todo:`).
+  assert.ok(html.includes('<span class="bot-chat-label truncate">小星 · 激光切割项目样本匹配有问…</span>'))
+  assert.ok(!html.includes('focus-todo:'))
+  assert.ok(html.includes('title="打开 小星 对话：激光切割项目样本匹配有问题，调用了没有的过程函数"'))
+  assert.ok(html.includes('title="续发到 小星 · 激光切割项目样本匹配有问题，调用了没有的过程函数"'))
+  assert.ok(html.includes('<span class="bot-chat-label truncate">CEO · 完成时间筛选</span>'))
+  assert.ok(!html.includes('todo: 完成时间筛选'))
+
+  // Send bubble summary also strips prefix.
+  const bubbleHtml = list(
+    stateOf({
+      todos,
+      row: {
+        kind: 'send',
+        id: 'todo-prefix-short',
+        send: startSendBubble(todos[1], availableBots, { sendOpenAfter: true })
+      }
+    }),
+    NOW
+  )
+  assert.ok(bubbleHtml.includes('class="send-chat-summary" title="完成时间筛选"'))
+  assert.ok(!bubbleHtml.includes('todo: 完成时间筛选'))
+
+  // Bot chat picker strips legacy prefix if present on raw chat list.
+  const pickerHtml = list(
+    stateOf({
+      todos,
+      bots: [{ id: 'b-star', name: '小星' }],
+      botChats: [
+        { id: 'c-legacy', botId: 'b-star', botName: '小星', title: 'FOCUS-TODO: 样本排查记录', lastActivityAt: NOW }
+      ],
+      botChatsLoaded: true,
+      row: { kind: 'bind-chat', id: 'legacy-prefix-zh', bindChat: { bot: '', query: '' } }
+    }),
+    NOW
+  )
+  assert.ok(pickerHtml.includes('样本排查记录'))
+  assert.ok(!pickerHtml.includes('FOCUS-TODO:'))
+})
+
+test('header quick Today-done toggle, filter popover completion-time section, and focused done list with doneAt and archived badge', () => {
+  const localMs = (year: number, month: number, day: number, hour = 0, minute = 0) =>
+    new Date(year, month - 1, day, hour, minute, 0, 0).getTime()
+  const now = localMs(2026, 12, 20, 15, 0)
+
+  const todos: Todo[] = [
+    { id: 'open-1', text: '仍在进行中的任务', done: false, createdAt: localMs(2026, 12, 19, 9, 0) },
+    {
+      id: 'done-today-1',
+      text: '今天上午完成的任务',
+      done: true,
+      doneAt: localMs(2026, 12, 20, 10, 15),
+      createdAt: localMs(2026, 12, 18, 9, 0)
+    },
+    {
+      id: 'done-today-arch',
+      text: '今天已归档的任务',
+      done: true,
+      doneAt: localMs(2026, 12, 20, 13, 40),
+      archivedAt: localMs(2026, 12, 20, 14, 0),
+      createdAt: localMs(2026, 12, 18, 9, 0)
+    },
+    {
+      id: 'done-yesterday',
+      text: '昨天完成的任务',
+      done: true,
+      doneAt: localMs(2026, 12, 19, 18, 20),
+      createdAt: localMs(2026, 12, 17, 9, 0)
+    },
+    {
+      id: 'done-legacy',
+      text: '历史无完成时间条目',
+      done: true,
+      createdAt: localMs(2026, 12, 1, 9, 0)
+    }
+  ]
+
+  // 1. Header contains compact quick Today-done button next to filter, inactive by default and highlighted when doneRange === 'today'.
+  const normalHeader = header(stateOf({ todos }), now)
+  assert.ok(normalHeader.includes('data-act="done-today-toggle"'))
+  assert.ok(normalHeader.includes('aria-pressed="false"'))
+  assert.ok(!normalHeader.includes('data-on="true"'))
+
+  const todayHeader = header(stateOf({ todos, doneRange: 'today' }), now)
+  assert.ok(todayHeader.includes('data-act="done-today-toggle" aria-pressed="true" data-on="true"'))
+  // Filter icon also lights up when completion-time filter is active.
+  assert.ok(todayHeader.includes('data-act="filter-toggle" title="Filter (active)" aria-label="Filter (active)" aria-expanded="false" data-on="true"'))
+
+  // 2. Filter popover renders completion-time preset pills, include-archived checkbox, and custom date inputs when range is chosen.
+  const popDefault = filterPopover(stateOf({ todos, popover: 'filter' }))
+  assert.ok(popDefault.includes('完成时间'))
+  assert.ok(popDefault.includes('data-act="filter-done-range" data-value="any"'))
+  assert.ok(popDefault.includes('data-act="filter-done-range" data-value="today"'))
+  assert.ok(popDefault.includes('data-act="filter-done-range" data-value="yesterday"'))
+  assert.ok(popDefault.includes('data-act="filter-done-range" data-value="7d"'))
+  assert.ok(popDefault.includes('data-act="filter-done-range" data-value="range"'))
+  assert.ok(popDefault.includes('data-input="done-include-archived" checked'))
+  assert.ok(!popDefault.includes('data-input="done-from"'))
+
+  const popCustom = filterPopover(
+    stateOf({ todos, popover: 'filter', doneRange: 'range', doneFrom: '2026-12-20', doneTo: '2026-12-14' }),
+    now
+  )
+  assert.ok(popCustom.includes('data-input="done-from" data-scope="popover" value="2026-12-20"'))
+  assert.ok(popCustom.includes('data-input="done-to" data-scope="popover" value="2026-12-14"'))
+  assert.ok(popCustom.includes('2026-12-14 ~ 2026-12-20'))
+  assert.ok(popCustom.includes('data-act="filter-reset-all"'))
+
+  // 3. Focused completion-time list hides open tasks, shows status bar, sorts doneAt desc, renders short doneAt & archived badge.
+  const todayList = list(stateOf({ todos, doneRange: 'today' }), now)
+  assert.ok(todayList.includes('class="done-filter-bar"'))
+  assert.ok(todayList.includes('完成时间：'))
+  assert.ok(todayList.includes('今天'))
+  assert.ok(todayList.includes('2 项'))
+  assert.ok(todayList.includes('data-act="done-archived-toggle" aria-pressed="true"'))
+  assert.ok(todayList.includes('data-act="done-range-clear"'))
+  // Open task, yesterday task, and legacy no-doneAt task are hidden.
+  assert.ok(!todayList.includes('data-id="open-1"'))
+  assert.ok(!todayList.includes('data-id="done-yesterday"'))
+  assert.ok(!todayList.includes('data-id="done-legacy"'))
+  // Sorted newest doneAt first: done-today-arch (13:40) before done-today-1 (10:15).
+  assert.ok(todayList.indexOf('data-id="done-today-arch"') < todayList.indexOf('data-id="done-today-1"'))
+  // Short doneAt label + full tooltip + 已归档 badge on archived card.
+  assert.ok(todayList.includes('今天 13:40 完成'))
+  assert.ok(todayList.includes('今天 10:15 完成'))
+  assert.ok(todayList.includes('title="完成于 2026-12-20 10:15"'))
+  assert.ok(todayList.includes('class="meta-item archived-badge">已归档</span>'))
+
+  // 4. Custom range list shows normalized range in status bar + inline date inputs + non-today date format.
+  const customList = list(
+    stateOf({ todos, doneRange: 'range', doneFrom: '2026-12-19', doneTo: '2026-12-19' }),
+    now
+  )
+  assert.ok(customList.includes('2026-12-19 ~ 2026-12-19'))
+  assert.ok(customList.includes('1 项'))
+  assert.ok(customList.includes('data-input="done-from" data-scope="bar" value="2026-12-19"'))
+  assert.ok(customList.includes('12-19 18:20 完成'))
+  assert.ok(customList.includes('title="完成于 2026-12-19 18:20"'))
+
+  // 5. Normal view (doneRange === 'any') keeps bottom collapsible Done section and gracefully shows doneAt on expanded done cards.
+  const normalExpanded = list(stateOf({ todos, doneExpanded: true }), now)
+  assert.ok(!normalExpanded.includes('class="done-filter-bar"'))
+  assert.ok(normalExpanded.includes('data-id="open-1"'))
+  assert.ok(normalExpanded.includes('data-id="done-today-1"'))
+  assert.ok(normalExpanded.includes('data-id="done-legacy"'))
+  assert.ok(normalExpanded.includes('今天 10:15 完成'))
+  assert.ok(normalExpanded.includes('12-19 18:20 完成'))
+})

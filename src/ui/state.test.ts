@@ -12,6 +12,7 @@ import {
   cleanTitle,
   currentList,
   DEFAULT_PREFS,
+  doneFilterOf,
   EMPTY_FORM,
   fieldsOf,
   filterBotChats,
@@ -21,6 +22,7 @@ import {
   groupedVisibleTodos,
   initialState,
   isDoneExpanded,
+  isDoneFilterActive,
   isFiltered,
   moveTodo,
   moveTodoToCategory,
@@ -44,6 +46,7 @@ import {
   unbindTodoChat,
   unbindTodoItem,
   updateTodo,
+  visibleDoneByRange,
   visibleDoneTodos,
   visibleOpenTodos,
   visibleTodos,
@@ -581,4 +584,110 @@ test('visibleOpenTodos and visibleDoneTodos split live tasks cleanly while keepi
   assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, search: 'zlm-1' }), 1), true)
   assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, search: 'zlm-1' }), 0), false)
   assert.equal(isDoneExpanded(stateOf({ todos, doneExpanded: false, search: '   ' }), 1), false)
+})
+
+test('bindTodoChat strips legacy focus-todo: / todo: prefixes when saving botChat.title', () => {
+  const base: Todo[] = [{ id: 't1', text: '任务', done: false, createdAt: 1 }]
+  const bound1 = bindTodoChat(
+    base,
+    't1',
+    { id: 'c1', botId: 'b-star', botName: '小星', title: 'focus-todo: 激光切割样本匹配', lastActivityAt: 10 },
+    100
+  )
+  assert.equal(bound1[0].botChat?.title, '激光切割样本匹配')
+
+  const bound2 = bindTodoChat(
+    base,
+    't1',
+    { id: 'c2', botId: 'b-star', botName: '小星', title: 'TODO: 每日复盘', lastActivityAt: 20 },
+    200
+  )
+  assert.equal(bound2[0].botChat?.title, '每日复盘')
+
+  const boundEmpty = bindTodoChat(
+    base,
+    't1',
+    { id: 'c3', botId: 'b-star', botName: '小星', title: 'focus-todo:  ', lastActivityAt: 30 },
+    300
+  )
+  assert.equal(boundEmpty[0].botChat?.title, undefined)
+})
+
+test('completion-time filter state: session-only range defaults to any, includeArchivedDone persists, isFiltered lights up, and visibleDoneByRange stacks filters & sorts doneAt desc', () => {
+  const localMs = (year: number, month: number, day: number, hour = 0, minute = 0) =>
+    new Date(year, month - 1, day, hour, minute, 0, 0).getTime()
+  const now = localMs(2026, 12, 20, 15, 0)
+
+  // Session defaults keep doneRange at 'any' so open tasks never disappear on restart; includeArchivedDone defaults true and persists.
+  const init = initialState()
+  assert.equal(init.doneRange, 'any')
+  assert.equal(init.doneFrom, '')
+  assert.equal(init.doneTo, '')
+  assert.equal(init.prefs.includeArchivedDone, true)
+  assert.equal(parsePrefs({ includeArchivedDone: false }).includeArchivedDone, false)
+  assert.equal(parsePrefs({ includeArchivedDone: 'nope' }).includeArchivedDone, true)
+
+  assert.equal(isDoneFilterActive(init), false)
+  assert.equal(isFiltered(init), false)
+
+  const todos: Todo[] = [
+    { id: 'open-1', text: 'Open task', done: false, createdAt: 1, bot: { name: '小星' } },
+    { id: 'today-early', text: 'Today morning', done: true, doneAt: localMs(2026, 12, 20, 9, 10), createdAt: 2, bot: { name: '小星' }, tags: ['laser'], priority: 'high' },
+    { id: 'today-late', text: 'Today afternoon', done: true, doneAt: localMs(2026, 12, 20, 14, 30), createdAt: 3, bot: { name: 'CEO' }, tags: ['ops'], priority: 'medium' },
+    { id: 'today-archived', text: 'Today archived', done: true, doneAt: localMs(2026, 12, 20, 11, 45), archivedAt: localMs(2026, 12, 20, 12, 0), createdAt: 4, bot: { name: '小星' }, tags: ['laser'] },
+    { id: 'yesterday-1', text: 'Yesterday task', done: true, doneAt: localMs(2026, 12, 19, 18, 20), createdAt: 5, list: 'work', bot: { name: '小星' } },
+    { id: 'old-archived', text: 'Last week archived', done: true, doneAt: localMs(2026, 12, 15, 10, 0), archivedAt: localMs(2026, 12, 16, 0, 0), createdAt: 6, list: 'work' },
+    { id: 'no-done-at', text: 'Legacy done without doneAt', done: true, createdAt: 7 }
+  ]
+  const prefs = {
+    ...DEFAULT_PREFS,
+    lists: [{ id: 'default', title: '默认' }, { id: 'work', title: '工作' }],
+    list: 'default'
+  }
+
+  // Active 'today' filter lights up isFiltered and returns today's done tasks (including archived) sorted by doneAt descending.
+  const todayState = stateOf({ todos, prefs, doneRange: 'today' })
+  assert.equal(isDoneFilterActive(todayState), true)
+  assert.equal(isFiltered(todayState), true)
+  assert.deepEqual(doneFilterOf(todayState), { mode: 'today', from: '', to: '', includeArchived: true })
+  assert.deepEqual(ids(visibleDoneByRange(todayState, now)), ['today-late', 'today-archived', 'today-early'])
+
+  // Turning includeArchivedDone off hides archived items.
+  const noArchived = stateOf({ todos, prefs: { ...prefs, includeArchivedDone: false }, doneRange: 'today' })
+  assert.deepEqual(ids(visibleDoneByRange(noArchived, now)), ['today-late', 'today-early'])
+
+  // Stacks with Bot, tag, priority, search, and category/allLists filters.
+  const byBotAndTag = stateOf({
+    todos,
+    prefs: { ...prefs, hiddenBots: ['CEO'], tags: ['laser'] },
+    doneRange: 'today'
+  })
+  assert.deepEqual(ids(visibleDoneByRange(byBotAndTag, now)), ['today-archived', 'today-early'])
+
+  const bySearch = stateOf({ todos, prefs, doneRange: 'today', search: 'morning' })
+  assert.deepEqual(ids(visibleDoneByRange(bySearch, now)), ['today-early'])
+
+  // Category scoping vs allLists ('全部').
+  const work7d = stateOf({ todos, prefs: { ...prefs, list: 'work' }, doneRange: '7d', allLists: false })
+  assert.deepEqual(ids(visibleDoneByRange(work7d, now)), ['yesterday-1', 'old-archived'])
+
+  const all7d = stateOf({ todos, prefs, doneRange: '7d', allLists: true })
+  assert.deepEqual(ids(visibleDoneByRange(all7d, now)), [
+    'today-late',
+    'today-archived',
+    'today-early',
+    'yesterday-1',
+    'old-archived'
+  ])
+
+  // Custom range with reversed from > to still returns matching tasks in doneAt desc order.
+  const customRange = stateOf({
+    todos,
+    prefs,
+    allLists: true,
+    doneRange: 'range',
+    doneFrom: '2026-12-19',
+    doneTo: '2026-12-15'
+  })
+  assert.deepEqual(ids(visibleDoneByRange(customRange, now)), ['yesterday-1', 'old-archived'])
 })

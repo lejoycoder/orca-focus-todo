@@ -1,10 +1,18 @@
 // What the panel knows and the pure rules over it: which tasks show, in what order, what a
 // form stands for, how Bots & Bot Items are filtered and bound, and Scheme B send bubble state.
 // No DOM and no Orca here, so every rule is unit-tested in Node.
+import {
+  DONE_RANGE_LABELS,
+  DONE_RANGES,
+  matchesDoneFilter,
+  type DoneFilter,
+  type DoneRange
+} from '../core/doneFilter.ts'
 import { cleanTitle, DEFAULT_TITLE, MAX_TITLE_LENGTH, parseLists } from '../core/store.ts'
 import {
   botsOf,
   cleanTags,
+  dayOf,
   daysBetween,
   listOf,
   needsYou,
@@ -13,6 +21,7 @@ import {
   priorityOf,
   sameLocalBot,
   sortByPriority,
+  stripBotChatTitlePrefix,
   tagsOf,
   withDone
 } from '../core/todos.ts'
@@ -28,7 +37,7 @@ import {
 } from '../core/types.ts'
 import type { AvailableBot, BotChatInfo, BotItemInfo, LocalBot } from '../worker/botItems.ts'
 
-export { cleanTitle, DEFAULT_TITLE, MAX_TITLE_LENGTH, type TodoList }
+export { cleanTitle, DEFAULT_TITLE, DONE_RANGE_LABELS, DONE_RANGES, MAX_TITLE_LENGTH, type DoneFilter, type DoneRange, type TodoList }
 
 /** `archived` lists what was put away: out of the other three, still searchable here. */
 export type View = 'open' | 'done' | 'all' | 'archived'
@@ -82,6 +91,8 @@ export interface Prefs {
   sendOpenAfter: boolean
   /** Option key (`name` or `server::name`) of the last Bot picked in the Scheme B send bubble. */
   lastSendBot?: string
+  /** Whether archived completed to-dos are included when filtering by completion time (default true). */
+  includeArchivedDone: boolean
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -94,7 +105,8 @@ export const DEFAULT_PREFS: Prefs = {
   tags: [],
   due: 'any',
   collapsedLists: [],
-  sendOpenAfter: true
+  sendOpenAfter: true,
+  includeArchivedDone: true
 }
 
 function strings(value: unknown): string[] {
@@ -119,7 +131,9 @@ export function parsePrefs(stored: unknown): Prefs {
     due: DUE_FILTERS.includes(raw.due as DueFilter) ? (raw.due as DueFilter) : DEFAULT_PREFS.due,
     collapsedLists: strings(raw.collapsedLists),
     sendOpenAfter: typeof raw.sendOpenAfter === 'boolean' ? raw.sendOpenAfter : DEFAULT_PREFS.sendOpenAfter,
-    ...(lastSendBot ? { lastSendBot } : {})
+    ...(lastSendBot ? { lastSendBot } : {}),
+    includeArchivedDone:
+      typeof raw.includeArchivedDone === 'boolean' ? raw.includeArchivedDone : DEFAULT_PREFS.includeArchivedDone
   }
 }
 
@@ -436,6 +450,12 @@ export interface UiState {
   todos: Todo[]
   prefs: Prefs
   search: string
+  /** Session-only completion-time filter mode; defaults to `'any'` on reopen so open tasks are never hidden unexpectedly. */
+  doneRange: DoneRange
+  /** Optional custom range start day (`YYYY-MM-DD`, local time) when `doneRange === 'range'`. */
+  doneFrom: string
+  /** Optional custom range end day (`YYYY-MM-DD`, local time) when `doneRange === 'range'`. */
+  doneTo: string
   /** Whether every list's to-dos are shown. New to-dos still go to `prefs.list`. Not saved. */
   allLists: boolean
   /** Whether the list's title is being renamed in place. */
@@ -481,6 +501,9 @@ export function initialState(): UiState {
     todos: [],
     prefs: DEFAULT_PREFS,
     search: '',
+    doneRange: 'any',
+    doneFrom: '',
+    doneTo: '',
     allLists: false,
     renaming: false,
     autoTickOnItemDone: true,
@@ -588,7 +611,7 @@ export function filterBotItems(
 }
 
 export function bindTodoChat(todos: readonly Todo[], id: string, chat: BotChatInfo, now: number): Todo[] {
-  const title = chat.title?.trim() || (chat.home ? 'Home' : undefined)
+  const title = stripBotChatTitlePrefix(chat.title) || (chat.home ? 'Home' : undefined)
   const botChat: BotChatLink = {
     botName: chat.botName,
     ...(chat.botId ? { botId: chat.botId } : {}),
@@ -726,7 +749,20 @@ export function removeTodos(todos: readonly Todo[], ids: readonly string[]): Tod
 
 // --- what shows ----------------------------------------------------------------------------
 
-type Shown = Pick<UiState, 'todos' | 'prefs'> & Partial<Pick<UiState, 'allLists'>>
+type Shown = Pick<UiState, 'todos' | 'prefs'> & Partial<Pick<UiState, 'allLists' | 'doneRange' | 'doneFrom' | 'doneTo'>>
+
+export function doneFilterOf(state: Pick<UiState, 'prefs'> & Partial<Pick<UiState, 'doneRange' | 'doneFrom' | 'doneTo'>>): DoneFilter {
+  return {
+    mode: state.doneRange ?? 'any',
+    from: state.doneFrom ?? '',
+    to: state.doneTo ?? '',
+    includeArchived: state.prefs.includeArchivedDone
+  }
+}
+
+export function isDoneFilterActive(state: Partial<Pick<UiState, 'doneRange'>>): boolean {
+  return (state.doneRange ?? 'any') !== 'any'
+}
 
 export function listTodos(state: Shown): Todo[] {
   return state.allLists ? [...state.todos] : state.todos.filter((todo) => listOf(todo) === state.prefs.list)
@@ -742,6 +778,7 @@ export function isFiltered(state: Shown): boolean {
   const bots = filterBots(todos)
   const tags = tagsOf(todos).map((tag) => tag.toLowerCase())
   return (
+    isDoneFilterActive(state) ||
     state.prefs.hiddenBots.some((name) => bots.includes(name)) ||
     state.prefs.hiddenPriorities.length > 0 ||
     state.prefs.tags.some((tag) => tags.includes(tag.toLowerCase())) ||
@@ -851,6 +888,18 @@ export function visibleOpenTodos(state: Shown & Pick<UiState, 'search'>, today: 
 export function visibleDoneTodos(state: Shown & Pick<UiState, 'search'>, today: string): Todo[] {
   const done = listTodos(state).filter((todo) => todo.archivedAt === undefined && todo.done)
   return sorted(filterMatching(state, done, today), state.prefs.sort)
+}
+
+/**
+ * Completed tasks matching the active completion-time filter (`doneRange !== 'any'`),
+ * stacked with current category/Bot/priority/tag/due/search filters and sorted by `doneAt` descending.
+ */
+export function visibleDoneByRange(state: Shown & Pick<UiState, 'search'>, now: number): Todo[] {
+  const filter = doneFilterOf(state)
+  const scoped = listTodos(state).filter((todo) => matchesDoneFilter(todo, filter, now))
+  return filterMatching(state, scoped, dayOf(now)).sort(
+    (a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0) || b.createdAt - a.createdAt
+  )
 }
 
 /** Whether the bottom Done section should be expanded (explicit toggle, legacy 'all'/'done' view, or active search hits). */

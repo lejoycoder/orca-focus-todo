@@ -956,7 +956,7 @@ test('does not expose vault/inbox/agent-dispatch handlers, manifest has no vault
   })
 })
 
-test('bots.list returns both local and remote bots, and botChat.send creates new chat with --from focus-todo, temp file cleanup, before/after chatId match, and two-phase open', async () => {
+test('bots.list returns both local and remote bots, and botChat.send creates new chat with --from todo, chat rename, temp file cleanup, before/after chatId match, and two-phase open', async () => {
   await withStoreDir(async (storeDir) => {
     const calls: string[][] = []
     let capturedBody = ''
@@ -1054,14 +1054,18 @@ test('bots.list returns both local and remote bots, and botChat.send creates new
       assert.equal(sent.botChat?.chatId, 'c-new-star')
       assert.equal(sent.botChat?.messageId, 'msg-local-1')
 
-      // Verify exact CLI args: --from focus-todo, --to bot:小星, --chat new, --type handoff, --body-file, --full.
+      // Verify exact CLI args: --from todo, --to bot:小星, --chat new, --type handoff, --body-file, --full.
       const sendCall = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')
       assert.ok(sendCall)
-      assert.equal(sendCall[sendCall.indexOf('--from') + 1], 'focus-todo')
+      assert.equal(sendCall[sendCall.indexOf('--from') + 1], 'todo')
       assert.equal(sendCall[sendCall.indexOf('--to') + 1], 'bot:小星')
       assert.equal(sendCall[sendCall.indexOf('--chat') + 1], 'new')
       assert.equal(sendCall[sendCall.indexOf('--type') + 1], 'handoff')
       assert.ok(sendCall.includes('--full'))
+      // Auto-renamed new chat to clean subject without prefix.
+      const renameCall = calls.find((c) => c[0] === 'chat' && c[1] === 'rename')
+      assert.deepEqual(renameCall, ['chat', 'rename', '--session', 'c-new-star', '--name', '排查激光振镜漂移'])
+      assert.equal(sent.botChat?.title, '排查激光振镜漂移')
       // Temp file was created with clean UTF-8 body (no ref/done-command/metadata noise) and removed in finally.
       assert.equal(sendCall[sendCall.indexOf('--subject') + 1], '排查激光振镜漂移')
       assert.equal(capturedBody, '排查激光振镜漂移\n\n补充说明：先看下温度日志')
@@ -1893,6 +1897,137 @@ test('botChat.send existing mode checks live store.json on receipt and never res
       assert.equal(disk?.todos[1].botChat?.botName, 'Beta')
       assert.equal(disk?.todos[1].botChat?.chatId, 'new-chat')
       assert.equal(disk?.todos[1].botChat?.title, 'New chat')
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+test('botChat.send strips chat: prefix on chat rename, passes --environment for remote bots, degrades gracefully when rename fails, and never renames in existing mode', async () => {
+  await withStoreDir(async (storeDir) => {
+    const calls: string[][] = []
+    let failRename = false
+    let nextSendResult: unknown = {
+      messageId: 'm-1',
+      chat: { id: 'chat:550e8400-e29b-41d4-a716-446655440000', title: 'todo: 排查激光温漂' }
+    }
+
+    const renameCli: OrcaCli = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return nextSendResult
+      }
+      if (args[0] === 'chat' && args[1] === 'rename') {
+        if (failRename) {
+          throw new Error('unsupported chat rename')
+        }
+        return { applied: true }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        return { bot: '小星', chats: [] }
+      }
+      return {}
+    }
+
+    const initialTodos: Todo[] = [
+      { id: 't-local', text: '排查激光温漂', done: false, createdAt: 10 },
+      { id: 't-remote', text: '副机回归测试', done: false, createdAt: 11 },
+      {
+        id: 't-existing',
+        text: '补充样本说明',
+        done: false,
+        createdAt: 12,
+        bot: { name: '小星', id: 'b-star' },
+        botChat: {
+          botName: '小星',
+          botId: 'b-star',
+          chatId: 'chat:existing-uuid-999',
+          title: 'focus-todo: 原对话标题',
+          sentAt: 100
+        }
+      }
+    ]
+    const host = mockHost({ storage: { todos: initialTodos as never } })
+    const worker = await mountWorker(createWorker(renameCli, quiet(storeDir)), { host })
+    try {
+      // 1. Local new chat with `chat:` prefix strips prefix for `--session` and sets clean subject.
+      const resLocal = await worker.request('botChat.send', {
+        todoId: 't-local',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(resLocal.ok)
+      assert.equal(resLocal.botChat?.chatId, 'chat:550e8400-e29b-41d4-a716-446655440000')
+      assert.equal(resLocal.botChat?.title, '排查激光温漂')
+      const localRename = calls.find((c) => c[0] === 'chat' && c[1] === 'rename')
+      assert.deepEqual(localRename, [
+        'chat',
+        'rename',
+        '--session',
+        '550e8400-e29b-41d4-a716-446655440000',
+        '--name',
+        '排查激光温漂'
+      ])
+
+      // 2. Remote new chat with direct chatId passes `--environment <server>` before `--session`.
+      calls.length = 0
+      nextSendResult = {
+        messageId: 'm-2',
+        chat: { id: 'chat:remote-uuid-42', title: 'todo: 副机回归测试' }
+      }
+      const resRemote = await worker.request('botChat.send', {
+        todoId: 't-remote',
+        bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(resRemote.ok)
+      assert.equal(resRemote.botChat?.title, '副机回归测试')
+      const remoteRename = calls.find((c) => c[0] === 'chat' && c[1] === 'rename')
+      assert.deepEqual(remoteRename, [
+        'chat',
+        'rename',
+        '--environment',
+        'office-laptop',
+        '--session',
+        'remote-uuid-42',
+        '--name',
+        '副机回归测试'
+      ])
+
+      // 3. Rename failure degrades gracefully: send still succeeds, backlink saved with stripped clean title.
+      calls.length = 0
+      failRename = true
+      nextSendResult = {
+        messageId: 'm-3',
+        chat: { id: 'chat:degraded-uuid-7', title: 'todo: 排查激光温漂' }
+      }
+      const resDegraded = await worker.request('botChat.send', {
+        todoId: 't-local',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(resDegraded.ok)
+      assert.equal(resDegraded.botChat?.chatId, 'chat:degraded-uuid-7')
+      assert.equal(resDegraded.botChat?.title, '排查激光温漂')
+      assert.equal(calls.filter((c) => c[0] === 'chat' && c[1] === 'rename').length, 1)
+
+      // 4. Existing mode NEVER calls `chat rename` and cleans legacy prefix on saved title.
+      calls.length = 0
+      failRename = false
+      nextSendResult = { messageId: 'm-4' }
+      const resExisting = await worker.request('botChat.send', {
+        todoId: 't-existing',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'existing',
+        targetChatId: 'chat:existing-uuid-999',
+        openAfterSend: false
+      })
+      assert.ok(resExisting.ok)
+      assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
+      assert.equal(resExisting.botChat?.title, '原对话标题')
     } finally {
       await worker.deactivate()
     }

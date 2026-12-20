@@ -14,6 +14,8 @@ import {
   projectsOf,
   sortByPriority,
   statusBarOf,
+  stripBotChatTitlePrefix,
+  stripChatIdPrefix,
   summaryOf,
   tagsOf,
   taskProgress,
@@ -347,4 +349,24 @@ test('the status bar ignores archived tasks and flags overdue ones', () => {
   assert.equal(statusBarOf(list, '2026-03-04').tone, 'danger')
   assert.equal(statusBarOf(list).text, '1 to-do')
   assert.equal(summaryOf([todo('b', { archivedAt: 5 })]), 'No open to-dos.')
+})
+
+test('stripBotChatTitlePrefix strips focus-todo:/todo: prefixes case-insensitively and stripChatIdPrefix strips chat: prefix', () => {
+  assert.equal(stripBotChatTitlePrefix('focus-todo: 激光切割样本匹配'), '激光切割样本匹配')
+  assert.equal(stripBotChatTitlePrefix('FOCUS-TODO: 排查振镜漂移'), '排查振镜漂移')
+  assert.equal(stripBotChatTitlePrefix('  Focus-Todo:   Trimmed  '), 'Trimmed')
+  assert.equal(stripBotChatTitlePrefix('todo: 每日巡检'), '每日巡检')
+  assert.equal(stripBotChatTitlePrefix('TODO:Fix login'), 'Fix login')
+  assert.equal(stripBotChatTitlePrefix('激光切割样本匹配'), '激光切割样本匹配')
+  assert.equal(stripBotChatTitlePrefix('my-todo: keep this'), 'my-todo: keep this')
+  assert.equal(stripBotChatTitlePrefix('focus-todo:   '), undefined)
+  assert.equal(stripBotChatTitlePrefix('todo:'), undefined)
+  assert.equal(stripBotChatTitlePrefix('   '), undefined)
+  assert.equal(stripBotChatTitlePrefix(undefined), undefined)
+
+  assert.equal(stripChatIdPrefix('chat:550e8400-e29b-41d4-a716-446655440000'), '550e8400-e29b-41d4-a716-446655440000')
+  assert.equal(stripChatIdPrefix('CHAT:abc-123'), 'abc-123')
+  assert.equal(stripChatIdPrefix('550e8400-e29b-41d4-a716-446655440000'), '550e8400-e29b-41d4-a716-446655440000')
+  assert.equal(stripChatIdPrefix('  chat:  '), undefined)
+  assert.equal(stripChatIdPrefix(undefined), undefined)
 })
