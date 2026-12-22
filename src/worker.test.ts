@@ -2310,3 +2310,147 @@ test('botChat.send deduplicates payload across local new, local existing, and re
     }
   })
 })
+
+test('botChat.send refuses ambiguous or pre-send generic matches without renaming unrelated chats, and matches literal 待办任务 by title', async () => {
+  await withStoreDir(async (storeDir) => {
+    const sharedPrefix40 = '【产线温漂排查模板-2026Q4-标准流程】请核对以下设备参数并输出完整分析报告：'
+    const taskTemplateA = `${sharedPrefix40}设备 A 振镜零点偏移 +0.12mm，请输出温漂补偿曲线`
+    let scenario: 'ambiguous' | 'pre-send-stale' | 'literal-subject' = 'ambiguous'
+    let chatListCall = 0
+    const calls: string[][] = []
+
+    const guardCli: OrcaCli = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        chatListCall++
+        if (scenario === 'pre-send-stale') {
+          if (chatListCall === 1) {
+            throw new Error('pre-send bot chats timed out')
+          }
+          return {
+            bot: '小星',
+            chats: [
+              {
+                id: 'c-stale-200ms',
+                title: 'todo: 待办任务',
+                lastActivityAt: Date.now() - 200,
+                lastAsked: `Subject: 待办任务\n\n${taskTemplateA}`,
+                home: false
+              }
+            ]
+          }
+        }
+        if (chatListCall === 1) {
+          return { bot: '小星', chats: [{ id: 'c-home', title: 'Home', lastActivityAt: 100, home: true }] }
+        }
+        if (scenario === 'ambiguous') {
+          return {
+            bot: '小星',
+            chats: [
+              { id: 'c-home', title: 'Home', lastActivityAt: 100, home: true },
+              {
+                id: 'c-ambig-1',
+                title: 'todo: 待办任务',
+                lastActivityAt: Date.now() + 100,
+                lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+                home: false
+              },
+              {
+                id: 'c-ambig-2',
+                title: 'todo: 待办任务',
+                lastActivityAt: Date.now() + 200,
+                lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+                home: false
+              }
+            ]
+          }
+        }
+        return {
+          bot: '小星',
+          chats: [
+            { id: 'c-home', title: 'Home', lastActivityAt: 100, home: true },
+            {
+              id: 'c-unrelated-newer',
+              title: '日常沟通',
+              lastActivityAt: Date.now() + 200,
+              lastAsked: '请帮我整理一下待办任务',
+              home: false
+            },
+            {
+              id: 'c-literal-match',
+              title: 'todo: 待办任务',
+              lastActivityAt: Date.now() + 100,
+              home: false
+            }
+          ]
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return { messageId: `msg-${scenario}` }
+      }
+      if (args[0] === 'chat' && args[1] === 'rename') {
+        return { applied: true }
+      }
+      return {}
+    }
+
+    const initialTodos: Todo[] = [
+      { id: 't-ambig', text: taskTemplateA, done: false, createdAt: 1 },
+      { id: 't-stale', text: taskTemplateA, done: false, createdAt: 2 },
+      { id: 't-literal', text: '待办任务', done: false, createdAt: 3 }
+    ]
+    const host = mockHost({ storage: { todos: initialTodos as never } })
+    const worker = await mountWorker(
+      createWorker(guardCli, quiet(storeDir, { chatLookupDelaysMs: [0] })),
+      { host }
+    )
+    try {
+      // 1. Ambiguous concurrent generic candidates -> leaves chatId unset and NEVER calls chat rename.
+      scenario = 'ambiguous'
+      chatListCall = 0
+      calls.length = 0
+      const rAmbig = await worker.request('botChat.send', {
+        todoId: 't-ambig',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(rAmbig.ok)
+      assert.equal(rAmbig.botChat?.chatId, undefined)
+      assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
+
+      // 2. Missing beforeIds + generic candidate active 200ms before send -> leaves chatId unset and NEVER renames.
+      scenario = 'pre-send-stale'
+      chatListCall = 0
+      calls.length = 0
+      const rStale = await worker.request('botChat.send', {
+        todoId: 't-stale',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(rStale.ok)
+      assert.equal(rStale.botChat?.chatId, undefined)
+      assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
+
+      // 3. Literal "待办任务" (lifted, isGenericSubject: false) -> binds exact title match instead of newer unrelated chat.
+      scenario = 'literal-subject'
+      chatListCall = 0
+      calls.length = 0
+      const rLiteral = await worker.request('botChat.send', {
+        todoId: 't-literal',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(rLiteral.ok)
+      assert.equal(rLiteral.botChat?.chatId, 'c-literal-match')
+      assert.deepEqual(
+        calls.find((c) => c[0] === 'chat' && c[1] === 'rename'),
+        ['chat', 'rename', '--session', 'c-literal-match', '--name', '待办任务']
+      )
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})

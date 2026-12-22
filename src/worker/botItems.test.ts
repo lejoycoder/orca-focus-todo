@@ -332,7 +332,17 @@ test('buildBotSendPayload lifts short single-line text into subject with undefin
     subject: reproText,
     body: undefined,
     chatTitle: reproText,
-    matchNeedle: reproText
+    matchNeedle: reproText,
+    isGenericSubject: false
+  })
+
+  // Literal "待办任务" takes the lifted branch with isGenericSubject: false and no body.
+  assert.deepEqual(buildBotSendPayload({ todo: { id: 't-lit', text: '待办任务', done: false, createdAt: 1 }, mode: 'new' }), {
+    subject: '待办任务',
+    body: undefined,
+    chatTitle: '待办任务',
+    matchNeedle: '待办任务',
+    isGenericSubject: false
   })
 
   // Preserves `_`, backticks, `*`, `~`, and URLs verbatim in subject (unlike titleOf).
@@ -366,15 +376,39 @@ test('buildBotSendPayload lifts multi-line heading (stripping # prefix) into sub
   const withoutNote = buildBotSendPayload({ todo: multiTodo, note: '   ', mode: 'new' })
   assert.deepEqual(withoutNote, {
     subject: '排查 `bot_send` 重复问题',
-    body: '- [ ] 检查 subject\n- [ ] 检查 body-file',
+    body: '- [ ] 检查 subject\r\n- [ ] 检查 body-file',
     chatTitle: '排查 botsend 重复问题',
-    matchNeedle: '排查 `bot_send` 重复问题'
+    matchNeedle: '排查 `bot_send` 重复问题',
+    isGenericSubject: false
   })
 
   const withNote = buildBotSendPayload({ todo: multiTodo, note: '  优先查单行场景  ', mode: 'new' })
   assert.equal(withNote.subject, '排查 `bot_send` 重复问题')
-  assert.equal(withNote.body, '- [ ] 检查 subject\n- [ ] 检查 body-file\n\n补充说明：优先查单行场景')
+  assert.equal(withNote.body, '- [ ] 检查 subject\r\n- [ ] 检查 body-file\n\n补充说明：优先查单行场景')
   assert.ok(!withNote.body.includes('排查 `bot_send` 重复问题'))
+
+  // Preserves leading horizontal indentation (e.g. 4-space Markdown code block) and original CRLF after lifted heading,
+  // stripping only leading/trailing pure blank lines.
+  const indentedCodeTodo: Todo = {
+    id: 't-indented-code',
+    text: '\r\n# 对比日志\r\n\r\n    const offset = -5\r\n    console.log(offset)\r\n  \r\n',
+    done: false,
+    createdAt: 1
+  }
+  const indentedPayload = buildBotSendPayload({ todo: indentedCodeTodo, mode: 'new' })
+  assert.equal(indentedPayload.subject, '对比日志')
+  assert.equal(indentedPayload.body, '    const offset = -5\r\n    console.log(offset)')
+
+  // Fallback branch preserves original CRLF line endings and content indentation (stripping only leading/trailing blank lines).
+  const crlfChecklistTodo: Todo = {
+    id: 't-crlf-fallback',
+    text: '\r\n- [ ] 检查光路\r\n    - [ ] 子项缩进\r\n- [ ] 记录温漂\r\n',
+    done: false,
+    createdAt: 1
+  }
+  const crlfFallback = buildBotSendPayload({ todo: crlfChecklistTodo, note: '先跑 1 号机', mode: 'new' })
+  assert.equal(crlfFallback.subject, '待办任务')
+  assert.equal(crlfFallback.body, '- [ ] 检查光路\r\n    - [ ] 子项缩进\r\n- [ ] 记录温漂\n\n补充说明：先跑 1 号机')
 })
 
 test('buildBotSendPayload falls back to generic subject with full body for >60-char lines, lists, quotes, code fences, and dash-prefixed text', () => {
@@ -391,12 +425,15 @@ test('buildBotSendPayload falls back to generic subject with full body for >60-c
   assert.equal(longNew.subject, '待办任务')
   assert.equal(longNew.body, longText)
   assert.equal(longNew.chatTitle, `${longText.slice(0, 57)}...`)
-  assert.equal(longNew.matchNeedle, longText.slice(0, 40))
+  assert.equal(longNew.matchNeedle, longText)
+  assert.equal(longNew.isGenericSubject, true)
 
   const longExisting = buildBotSendPayload({ todo: longTodo, note: '加测 3mm 铝板', mode: 'existing' })
   assert.equal(longExisting.subject, '续发待办')
   assert.equal(longExisting.body, `${longText}\n\n补充说明：加测 3mm 铝板`)
   assert.equal(longExisting.chatTitle, `${longText.slice(0, 57)}...`)
+  assert.equal(longExisting.isGenericSubject, true)
+  assert.equal(longExisting.matchNeedle, `${longText} 补充说明：加测 3mm 铝板`)
 
   // Multi-line with >60-char first line also falls back without truncating first line.
   const longFirstMulti = `${longText}\n第二行补充细节`
@@ -410,12 +447,21 @@ test('buildBotSendPayload falls back to generic subject with full body for >60-c
   // Structural first lines and dash-prefixed text stay intact in body.
   const structuralSamples = [
     '- [ ] 检查光路\n- [ ] 记录温漂',
+    '-\n第二项',
+    '*\n第二项',
+    '+\n第二项',
     '1. 拉取日志\n2. 对比基准',
+    '1.\n2. 第二项',
+    '1)\n2) 第二项',
     '> 客户反馈切缝偏大 0.1mm\n需要复核参数',
+    '>客户反馈\n请核查',
     '```ts\nconst offset = -5\n```',
     '~~~sh\necho hi\n~~~',
     '-5度补偿参数核对',
-    '# -5度补偿参数核对'
+    '# -5度补偿参数核对',
+    '# ',
+    '###',
+    '# \n正文内容'
   ]
   for (const sample of structuralSamples) {
     const res = buildBotSendPayload({
@@ -424,7 +470,8 @@ test('buildBotSendPayload falls back to generic subject with full body for >60-c
     })
     assert.equal(res.subject, '待办任务', `expected fallback subject for: ${sample}`)
     assert.equal(res.body, sample, `expected untouched body for: ${sample}`)
-    assert.ok(res.matchNeedle.length > 0 && res.matchNeedle.length <= 40)
+    assert.equal(res.isGenericSubject, true, `expected isGenericSubject for: ${sample}`)
+    assert.ok(res.matchNeedle.length > 0)
     assert.ok(!res.matchNeedle.includes('\n'))
   }
 
@@ -434,7 +481,8 @@ test('buildBotSendPayload falls back to generic subject with full body for >60-c
     subject: 'Focus Todo',
     body: undefined,
     chatTitle: 'Focus Todo',
-    matchNeedle: 'Focus Todo'
+    matchNeedle: 'Focus Todo',
+    isGenericSubject: false
   })
 })
 
@@ -514,7 +562,7 @@ test('matchNewBotChat refuses blind fallback when beforeIds is unavailable, requ
   assert.equal(matchNewBotChat(withAskedMatch, undefined, '排查激光振镜漂移', { sendStartedAt })?.id, 'c-asked-match')
 })
 
-test('matchNewBotChat uses bodyNeedle for generic fallback subjects (待办任务) across beforeIds present/missing and concurrent chats', () => {
+test('matchNewBotChat uses explicit isGenericSubject + bodyNeedle evidence, rejects ambiguity and pre-send stale chats, and handles literal 待办任务', () => {
   const sendStartedAt = 30_000
   const needle = '排查现场产线激光切割机在连续运行超过四小时后出现振镜零点漂移导致切缝偏移'
   const before = new Set(['c-home', 'c-old'])
@@ -541,58 +589,216 @@ test('matchNewBotChat uses bodyNeedle for generic fallback subjects (待办任�
     ]
   })
   assert.equal(
-    matchNewBotChat(concurrentChats, before, '待办任务', { sendStartedAt, bodyNeedle: needle })?.id,
+    matchNewBotChat(concurrentChats, before, '待办任务', { sendStartedAt, bodyNeedle: needle, isGenericSubject: true })?.id,
     'c-target'
   )
 
   // 2. beforeIds present + concurrent generic chat does NOT match bodyNeedle yet -> returns undefined (no misbind).
   const onlyOtherConcurrent = concurrentChats.filter((c) => c.id !== 'c-target')
   assert.equal(
-    matchNewBotChat(onlyOtherConcurrent, before, '待办任务', { sendStartedAt, bodyNeedle: needle }),
+    matchNewBotChat(onlyOtherConcurrent, before, '待办任务', { sendStartedAt, bodyNeedle: needle, isGenericSubject: true }),
     undefined
   )
 
-  // 3. beforeIds missing: rejects stale match (lastActivityAt < sendStartedAt - 1000) and rejects recent generic chat with wrong body.
-  const staleAndWrong = parseBotChats({
+  // 3. Two concurrent tasks sharing the same 40-char template prefix:
+  //    (a) Full matchNeedle distinguishes differing tails even when unrelated chat is newer.
+  const sharedPrefix40 = '【产线温漂排查模板-2026Q4-标准流程】请核对以下设备参数并输出完整分析报告：'
+  assert.ok(sharedPrefix40.length >= 40)
+  const payloadA = buildBotSendPayload({
+    todo: { id: 't-a', text: `${sharedPrefix40}设备 A 振镜零点偏移 +0.12mm，请输出温漂补偿曲线`, done: false, createdAt: 1 },
+    mode: 'new'
+  })
+  assert.equal(payloadA.isGenericSubject, true)
+  const sharedPrefixChats = parseBotChats({
+    chats: [
+      { id: 'c-home', title: 'Home', lastActivityAt: 30_900, home: true },
+      {
+        id: 'c-device-b-newer',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_800,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}设备 B 激光功率衰减 8%，请核对电源`,
+        home: false
+      },
+      {
+        id: 'c-device-a-target',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_400,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}设备 A 振镜零点偏移 +0.12mm，请输出温漂补偿曲线`,
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(sharedPrefixChats, before, payloadA.subject, {
+      sendStartedAt,
+      bodyNeedle: payloadA.matchNeedle,
+      isGenericSubject: payloadA.isGenericSubject
+    })?.id,
+    'c-device-a-target'
+  )
+
+  //    (b) Truncated lastAsked (with ellipsis) past the diverging point still matches uniquely.
+  const truncatedChats = parseBotChats({
     chats: [
       {
-        id: 'c-stale-same-body',
+        id: 'c-trunc-b',
         title: 'todo: 待办任务',
-        lastActivityAt: 28_500,
+        lastActivityAt: 30_800,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}设备 B 激光…`,
+        home: false
+      },
+      {
+        id: 'c-trunc-a',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_400,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}设备 A 振镜…`,
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(truncatedChats, before, payloadA.subject, {
+      sendStartedAt,
+      bodyNeedle: payloadA.matchNeedle,
+      isGenericSubject: payloadA.isGenericSubject
+    })?.id,
+    'c-trunc-a'
+  )
+
+  //    (c) Ambiguous concurrent matches (2 candidates equally matching bodyNeedle or truncated inside shared prefix) -> returns undefined (never picks [0]).
+  const ambiguousChats = parseBotChats({
+    chats: [
+      {
+        id: 'c-ambig-1',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_400,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+        home: false
+      },
+      {
+        id: 'c-ambig-2',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_800,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(ambiguousChats, before, payloadA.subject, {
+      sendStartedAt,
+      bodyNeedle: payloadA.matchNeedle,
+      isGenericSubject: payloadA.isGenericSubject
+    }),
+    undefined
+  )
+
+  // 4. beforeIds missing + isGenericSubject: requires lastActivityAt >= sendStartedAt (rejects chat active 200ms before send).
+  const staleBeforeSend = parseBotChats({
+    chats: [
+      {
+        id: 'c-pre-send-200ms',
+        title: 'todo: 待办任务',
+        lastActivityAt: sendStartedAt - 200,
         lastAsked: `Subject: 待办任务\n\n${needle}`,
         home: false
       },
       {
         id: 'c-recent-wrong-body',
         title: 'todo: 待办任务',
-        lastActivityAt: 30_500,
+        lastActivityAt: sendStartedAt + 500,
         lastAsked: 'Subject: 待办任务\n\n别的并发任务',
         home: false
       }
     ]
   })
   assert.equal(
-    matchNewBotChat(staleAndWrong, undefined, '待办任务', { sendStartedAt, bodyNeedle: needle }),
+    matchNewBotChat(staleBeforeSend, undefined, '待办任务', { sendStartedAt, bodyNeedle: needle, isGenericSubject: true }),
     undefined
   )
   // Without bodyNeedle, never blind-matches a generic subject when beforeIds is missing.
-  assert.equal(matchNewBotChat(staleAndWrong, undefined, '待办任务', { sendStartedAt }), undefined)
+  assert.equal(matchNewBotChat(staleBeforeSend, undefined, '待办任务', { sendStartedAt, isGenericSubject: true }), undefined)
 
-  // 4. beforeIds missing + recent chat matching bodyNeedle across normalized whitespace/newlines -> hits accurately.
+  // 5. beforeIds missing + isGenericSubject + lastActivityAt >= sendStartedAt matching bodyNeedle -> hits accurately.
   const multilineNeedle = '- [ ] 检查光路 - [ ] 记录温漂'
   const freshMultiline = [
-    ...staleAndWrong,
+    ...staleBeforeSend,
     {
       id: 'c-fresh-multiline',
       title: 'todo: 待办任务',
-      lastActivityAt: 29_200,
+      lastActivityAt: sendStartedAt + 100,
       lastAsked: '──── From: todo (handoff) ──── Subject: 待办任务\n\n- [ ] 检查光路\n- [ ] 记录温漂',
       home: false
     }
   ]
   assert.equal(
-    matchNewBotChat(freshMultiline, undefined, '待办任务', { sendStartedAt, bodyNeedle: multilineNeedle })?.id,
+    matchNewBotChat(freshMultiline, undefined, '待办任务', {
+      sendStartedAt,
+      bodyNeedle: multilineNeedle,
+      isGenericSubject: true
+    })?.id,
     'c-fresh-multiline'
+  )
+
+  // 6. Literal user text "待办任务" (lifted, body === undefined, isGenericSubject === false):
+  //    (a) Prefers exact title match over newer unrelated chat whose lastAsked merely mentions 待办任务.
+  const literalPayload = buildBotSendPayload({
+    todo: { id: 't-literal', text: '待办任务', done: false, createdAt: 1 },
+    mode: 'new'
+  })
+  assert.equal(literalPayload.isGenericSubject, false)
+  const literalChats = parseBotChats({
+    chats: [
+      {
+        id: 'c-unrelated-mentions',
+        title: '普通讨论',
+        lastActivityAt: 30_800,
+        lastAsked: '请帮我整理一下本周的待办任务安排',
+        home: false
+      },
+      {
+        id: 'c-literal-target',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_400,
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(literalChats, before, literalPayload.subject, {
+      sendStartedAt,
+      bodyNeedle: literalPayload.matchNeedle,
+      isGenericSubject: literalPayload.isGenericSubject
+    })?.id,
+    'c-literal-target'
+  )
+
+  //    (b) Two concurrent chats both titled "todo: 待办任务" (e.g. lifted vs concurrent generic fallback) -> ambiguous -> returns undefined.
+  const literalAmbiguousChats = parseBotChats({
+    chats: [
+      {
+        id: 'c-literal-target',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_400,
+        lastAsked: '──── From: todo (handoff) ──── Subject: 待办任务',
+        home: false
+      },
+      {
+        id: 'c-other-generic-newer',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_800,
+        lastAsked: '──── From: todo (handoff) ──── Subject: 待办任务\n\n另一条超长无关待办正文',
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(literalAmbiguousChats, before, literalPayload.subject, {
+      sendStartedAt,
+      bodyNeedle: literalPayload.matchNeedle,
+      isGenericSubject: literalPayload.isGenericSubject
+    }),
+    undefined
   )
 })
 

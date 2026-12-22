@@ -920,7 +920,8 @@ function start(
               const afterRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
               const matched = matchNewBotChat(parseBotChats(afterRaw), beforeIds, payload.subject, {
                 sendStartedAt,
-                bodyNeedle: payload.matchNeedle
+                bodyNeedle: payload.matchNeedle,
+                isGenericSubject: payload.isGenericSubject
               })
               if (matched) {
                 chatId = matched.id
