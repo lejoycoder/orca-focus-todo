@@ -637,16 +637,30 @@ test('matchNewBotChat uses explicit isGenericSubject + bodyNeedle evidence, reje
     'c-device-a-target'
   )
 
-  //    (b) Truncated lastAsked (with ellipsis) past the diverging point still matches uniquely.
-  const truncatedChats = parseBotChats({
+  //    (b) Truncated lastAsked (lacking the full bodyNeedle — whether cut inside shared prefix or past it,
+  //        with or without ellipsis) is ALWAYS rejected so an unrelated chat is never misbound or renamed.
+  const onlyTruncatedUnrelated = parseBotChats({
     chats: [
       {
-        id: 'c-trunc-b',
+        id: 'c-unrelated-B',
         title: 'todo: 待办任务',
         lastActivityAt: 30_800,
-        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}设备 B 激光…`,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
         home: false
-      },
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(onlyTruncatedUnrelated, before, payloadA.subject, {
+      sendStartedAt,
+      bodyNeedle: payloadA.matchNeedle,
+      isGenericSubject: payloadA.isGenericSubject
+    }),
+    undefined
+  )
+
+  const truncatedPastDiverge = parseBotChats({
+    chats: [
       {
         id: 'c-trunc-a',
         title: 'todo: 待办任务',
@@ -657,29 +671,29 @@ test('matchNewBotChat uses explicit isGenericSubject + bodyNeedle evidence, reje
     ]
   })
   assert.equal(
-    matchNewBotChat(truncatedChats, before, payloadA.subject, {
+    matchNewBotChat(truncatedPastDiverge, before, payloadA.subject, {
       sendStartedAt,
       bodyNeedle: payloadA.matchNeedle,
       isGenericSubject: payloadA.isGenericSubject
-    })?.id,
-    'c-trunc-a'
+    }),
+    undefined
   )
 
-  //    (c) Ambiguous concurrent matches (2 candidates equally matching bodyNeedle or truncated inside shared prefix) -> returns undefined (never picks [0]).
+  //    (c) Ambiguous concurrent matches (2 candidates both containing full bodyNeedle) -> returns undefined (never picks [0]).
   const ambiguousChats = parseBotChats({
     chats: [
       {
         id: 'c-ambig-1',
         title: 'todo: 待办任务',
         lastActivityAt: 30_400,
-        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${payloadA.body}`,
         home: false
       },
       {
         id: 'c-ambig-2',
         title: 'todo: 待办任务',
         lastActivityAt: 30_800,
-        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${payloadA.body}`,
         home: false
       }
     ]
@@ -800,6 +814,123 @@ test('matchNewBotChat uses explicit isGenericSubject + bodyNeedle evidence, reje
     }),
     undefined
   )
+})
+
+test('matchNewBotChat ranks exact title (3) > exact header subject (2) > substring (1) without prefix-header ties', () => {
+  const before = new Set(['c-home'])
+  const sendStartedAt = 40_000
+  const longerHeaderChat = {
+    id: 'c-longer-header',
+    title: 'New session',
+    lastActivityAt: 40_800,
+    lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API 服务',
+    home: false
+  }
+
+  // 1. Exact title (Score 3) uniquely beats longer header prefix substring (Score 1).
+  const exactTitleVsLonger = parseBotChats({
+    chats: [
+      { id: 'c-exact-title', title: 'todo: 部署 API', lastActivityAt: 40_400, home: false },
+      longerHeaderChat
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(exactTitleVsLonger, before, '部署 API', { sendStartedAt })?.id,
+    'c-exact-title'
+  )
+
+  // 2. Two exact title candidates (Score 3 tie) still return undefined for ambiguity protection.
+  const exactTitleTie = parseBotChats({
+    chats: [
+      { id: 'c-tie-1', title: 'todo: 部署 API', lastActivityAt: 40_400, home: false },
+      { id: 'c-tie-2', title: 'todo: 部署 API', lastActivityAt: 40_800, home: false }
+    ]
+  })
+  assert.equal(matchNewBotChat(exactTitleTie, before, '部署 API', { sendStartedAt }), undefined)
+
+  // 3. Exact header field (Score 2) beats longer header prefix substring (Score 1) across real Orca lastAsked formats.
+  const exactHeaderSamples = [
+    {
+      id: 'c-hdr-end',
+      lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API'
+    },
+    {
+      id: 'c-hdr-payload',
+      lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API [Payload: 42]'
+    },
+    {
+      id: 'c-hdr-note',
+      lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API 补充说明：先发预发'
+    },
+    {
+      id: 'c-hdr-newline',
+      lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API\n\n- [ ] 检查回滚'
+    }
+  ]
+  for (const sample of exactHeaderSamples) {
+    const chats = parseBotChats({
+      chats: [
+        { id: sample.id, lastActivityAt: 40_400, lastAsked: sample.lastAsked, home: false },
+        longerHeaderChat
+      ]
+    })
+    assert.equal(
+      matchNewBotChat(chats, before, '部署 API', { sendStartedAt })?.id,
+      sample.id,
+      `expected exact header match for ${sample.id}`
+    )
+  }
+
+  // Folded whitespace header followed directly by distinct bodyNeedle also counts as Score 2.
+  const foldedBodyChats = parseBotChats({
+    chats: [
+      {
+        id: 'c-hdr-body',
+        lastActivityAt: 40_400,
+        lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API - [ ] 检查回滚',
+        home: false
+      },
+      longerHeaderChat
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(foldedBodyChats, before, '部署 API', { sendStartedAt, bodyNeedle: '- [ ] 检查回滚' })?.id,
+    'c-hdr-body'
+  )
+
+  // 4. Exact title (Score 3) beats exact header field on an untitled/other-titled chat (Score 2).
+  const titleBeatsHeader = parseBotChats({
+    chats: [
+      { id: 'c-exact-title', title: 'todo: 部署 API', lastActivityAt: 40_400, home: false },
+      {
+        id: 'c-exact-header',
+        title: 'New session',
+        lastActivityAt: 40_800,
+        lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API',
+        home: false
+      }
+    ]
+  })
+  assert.equal(matchNewBotChat(titleBeatsHeader, before, '部署 API', { sendStartedAt })?.id, 'c-exact-title')
+
+  // 5. Two exact header candidates (Score 2 tie) return undefined for ambiguity protection.
+  const headerTie = parseBotChats({
+    chats: [
+      {
+        id: 'c-hdr-1',
+        lastActivityAt: 40_400,
+        lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API',
+        home: false
+      },
+      {
+        id: 'c-hdr-2',
+        lastActivityAt: 40_800,
+        lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 部署 API',
+        home: false
+      }
+    ]
+  })
+  assert.equal(matchNewBotChat(headerTie, before, '部署 API', { sendStartedAt }), undefined)
 })
 
 test('fetchBotChats lists local bots active chats, excludes closed chats and remote bots, isolates failures, and sorts newest first', async () => {

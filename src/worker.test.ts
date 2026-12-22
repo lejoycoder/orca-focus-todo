@@ -2352,14 +2352,14 @@ test('botChat.send refuses ambiguous or pre-send generic matches without renamin
                 id: 'c-ambig-1',
                 title: 'todo: 待办任务',
                 lastActivityAt: Date.now() + 100,
-                lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+                lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${taskTemplateA}`,
                 home: false
               },
               {
                 id: 'c-ambig-2',
                 title: 'todo: 待办任务',
                 lastActivityAt: Date.now() + 200,
-                lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+                lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${taskTemplateA}`,
                 home: false
               }
             ]
@@ -2449,6 +2449,106 @@ test('botChat.send refuses ambiguous or pre-send generic matches without renamin
         calls.find((c) => c[0] === 'chat' && c[1] === 'rename'),
         ['chat', 'rename', '--session', 'c-literal-match', '--name', '待办任务']
       )
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+test('botChat.send refuses truncated-prefix-only generic chats on early poll, waits for full target match, and leaves unbound on timeout', async () => {
+  await withStoreDir(async (storeDir) => {
+    const sharedPrefix40 = '【产线温漂排查模板-2026Q4-标准流程】请核对以下设备参数并输出完整分析报告：'
+    const taskDeviceA = `${sharedPrefix40}设备 A 振镜零点偏移 +0.12mm，请输出温漂补偿曲线`
+    const expectedTitleA = `${taskDeviceA.slice(0, 57)}...`
+    let mode: 'appear-on-second-poll' | 'never-appears' = 'appear-on-second-poll'
+    let chatListCall = 0
+    const calls: string[][] = []
+
+    const pollCli: OrcaCli = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        chatListCall++
+        if (chatListCall === 1) {
+          // Pre-send snapshot.
+          return { bot: '小星', chats: [{ id: 'c-home', title: 'Home', lastActivityAt: 100, home: true }] }
+        }
+        const unrelatedTruncated = {
+          id: 'c-unrelated-B',
+          title: 'todo: 待办任务',
+          lastActivityAt: Date.now() + 50,
+          lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${sharedPrefix40}…`,
+          home: false
+        }
+        if (chatListCall === 2 || mode === 'never-appears') {
+          // First post-send poll (or all polls in timeout mode): only truncated unrelated chat B is listed.
+          return {
+            bot: '小星',
+            chats: [{ id: 'c-home', title: 'Home', lastActivityAt: 100, home: true }, unrelatedTruncated]
+          }
+        }
+        // Second post-send poll: target chat A arrives with full body evidence.
+        return {
+          bot: '小星',
+          chats: [
+            { id: 'c-home', title: 'Home', lastActivityAt: 100, home: true },
+            unrelatedTruncated,
+            {
+              id: 'c-target-A',
+              title: 'todo: 待办任务',
+              lastActivityAt: Date.now() + 100,
+              lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${taskDeviceA}`,
+              home: false
+            }
+          ]
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return { messageId: `msg-${mode}` }
+      }
+      if (args[0] === 'chat' && args[1] === 'rename') {
+        return { applied: true }
+      }
+      return {}
+    }
+
+    const initialTodos: Todo[] = [{ id: 't-device-a', text: taskDeviceA, done: false, createdAt: 1 }]
+    const host = mockHost({ storage: { todos: initialTodos as never } })
+    const worker = await mountWorker(
+      createWorker(pollCli, quiet(storeDir, { chatLookupDelaysMs: [0, 5] })),
+      { host }
+    )
+    try {
+      // 1. Poll 1 sees only truncated c-unrelated-B -> skips it; Poll 2 sees full c-target-A -> binds & renames A only.
+      mode = 'appear-on-second-poll'
+      chatListCall = 0
+      calls.length = 0
+      const resFound = await worker.request('botChat.send', {
+        todoId: 't-device-a',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(resFound.ok)
+      assert.equal(resFound.botChat?.chatId, 'c-target-A')
+      assert.equal(resFound.botChat?.title, expectedTitleA)
+      assert.deepEqual(
+        calls.filter((c) => c[0] === 'chat' && c[1] === 'rename'),
+        [['chat', 'rename', '--session', 'c-target-A', '--name', expectedTitleA]]
+      )
+
+      // 2. All polls see only truncated c-unrelated-B -> leaves chatId unset and NEVER renames c-unrelated-B.
+      mode = 'never-appears'
+      chatListCall = 0
+      calls.length = 0
+      const resTimeout = await worker.request('botChat.send', {
+        todoId: 't-device-a',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(resTimeout.ok)
+      assert.equal(resTimeout.botChat?.chatId, undefined)
+      assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
     } finally {
       await worker.deactivate()
     }

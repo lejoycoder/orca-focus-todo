@@ -280,8 +280,6 @@ export function extractSendMeta(raw: unknown): { messageId?: string; chatId?: st
 }
 
 const MAX_LIFTED_SUBJECT_LENGTH = 60
-const MIN_TRUNCATED_PREFIX_LENGTH = 16
-const HARD_TRUNCATION_MIN_ASKED_LENGTH = 80
 const FALLBACK_NEW_SUBJECT = '待办任务'
 const FALLBACK_EXISTING_SUBJECT = '续发待办'
 const STRUCTURAL_FIRST_LINE = /^(?:[-*+](?:\s+|$)|\d+[.)](?:\s+|$)|>|```|~~~)/
@@ -299,44 +297,53 @@ function normalizeMatchText(text: string | undefined): string {
   return (text ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
-function extractAskedBody(normalizedAsked: string, normalizedSubject: string): string {
-  if (normalizedSubject) {
-    for (const marker of [
-      `subject: ${normalizedSubject}`,
-      `todo: ${normalizedSubject}`,
-      `focus-todo: ${normalizedSubject}`
-    ]) {
-      const idx = normalizedAsked.indexOf(marker)
-      if (idx >= 0) {
-        return normalizedAsked.slice(idx + marker.length).trim()
-      }
-    }
-  }
-  return normalizedAsked
-}
-
-function matchesBodyEvidence(lastAsked: string | undefined, bodyNeedle: string, subjectNeedle: string): boolean {
+function matchesBodyEvidence(lastAsked: string | undefined, bodyNeedle: string): boolean {
   if (!bodyNeedle) {
     return false
   }
   const normalizedAsked = normalizeMatchText(lastAsked)
-  if (!normalizedAsked) {
+  return Boolean(normalizedAsked) && normalizedAsked.includes(bodyNeedle)
+}
+
+function hasExactHeaderSubject(lastAsked: string | undefined, subjectNeedle: string, bodyNeedle: string): boolean {
+  if (!lastAsked || !subjectNeedle) {
     return false
   }
-  if (normalizedAsked.includes(bodyNeedle)) {
-    return true
+  const rawAsked = lastAsked.toLowerCase()
+  const markers = [`subject: ${subjectNeedle}`, `todo: ${subjectNeedle}`, `focus-todo: ${subjectNeedle}`]
+  for (const marker of markers) {
+    let fromIndex = 0
+    while (fromIndex < rawAsked.length) {
+      const idx = rawAsked.indexOf(marker, fromIndex)
+      if (idx < 0) {
+        break
+      }
+      fromIndex = idx + 1
+      if (idx > 0 && !/\s/.test(rawAsked[idx - 1])) {
+        continue
+      }
+      const tail = rawAsked.slice(idx + marker.length)
+      if (
+        /^\s*$/.test(tail) ||
+        /^[^\S\r\n]*[\r\n]/.test(tail) ||
+        /^\s+\[payload:/.test(tail) ||
+        /^\s+补充说明：/.test(tail)
+      ) {
+        return true
+      }
+      if (bodyNeedle && bodyNeedle !== subjectNeedle && /^\s+/.test(tail)) {
+        const normalizedTail = normalizeMatchText(tail)
+        if (
+          normalizedTail === bodyNeedle ||
+          normalizedTail.startsWith(`${bodyNeedle} `) ||
+          normalizedTail.startsWith(`${bodyNeedle}[`)
+        ) {
+          return true
+        }
+      }
+    }
   }
-  // Support Orca truncating `chat.lastAsked`: compare the body portion of `lastAsked` as a prefix of `bodyNeedle`.
-  const askedBody = extractAskedBody(normalizedAsked, subjectNeedle)
-  if (!askedBody || askedBody.length >= bodyNeedle.length) {
-    return false
-  }
-  const hasEllipsis = askedBody.endsWith('...') || askedBody.endsWith('…')
-  if (!hasEllipsis && normalizedAsked.length < HARD_TRUNCATION_MIN_ASKED_LENGTH) {
-    return false
-  }
-  const cleanPrefix = askedBody.replace(/(?:\.\.\.|…)+$/, '').trim()
-  return cleanPrefix.length >= Math.min(bodyNeedle.length, MIN_TRUNCATED_PREFIX_LENGTH) && bodyNeedle.startsWith(cleanPrefix)
+  return false
 }
 
 /**
@@ -346,11 +353,11 @@ function matchesBodyEvidence(lastAsked: string | undefined, bodyNeedle: string, 
  * - Without `beforeIds`: recent non-home chats (`lastActivityAt >= sendStartedAt` for generic subjects,
  *   or `>= sendStartedAt - 1000` for non-generic lifted subjects).
  * Matching rules:
- * - When `options.isGenericSubject === true`: requires `bodyNeedle` matching `chat.lastAsked` AND an unambiguous
- *   single candidate (`matches.length === 1`); returns `undefined` on 0 or >1 matches so concurrent/stale chats
- *   are never misbound or wrongfully renamed.
- * - Otherwise: prefers exact title / structured header matches over loose substring matches, refuses ambiguous
- *   top-score ties, and only falls back to the latest newly added chat when `beforeIds` was reliably captured.
+ * - When `options.isGenericSubject === true`: requires full normalized `bodyNeedle` in `chat.lastAsked` AND an
+ *   unambiguous single candidate (`matches.length === 1`); returns `undefined` on 0 or >1 matches so concurrent,
+ *   truncated, or stale chats are never misbound or wrongfully renamed.
+ * - Otherwise: ranks exact title (3) > exact header subject field (2) > loose substring/body match (1), refuses
+ *   ambiguous top-score ties, and only falls back to the latest newly added chat when `beforeIds` was reliably captured.
  */
 export function matchNewBotChat(
   chats: readonly BotChatSummary[],
@@ -383,7 +390,7 @@ export function matchNewBotChat(
     if (!bodyNeedle) {
       return undefined
     }
-    const bodyMatches = candidates.filter((chat) => matchesBodyEvidence(chat.lastAsked, bodyNeedle, subjectNeedle))
+    const bodyMatches = candidates.filter((chat) => matchesBodyEvidence(chat.lastAsked, bodyNeedle))
     return bodyMatches.length === 1 ? bodyMatches[0] : undefined
   }
 
@@ -393,19 +400,19 @@ export function matchNewBotChat(
     }
     const rawTitle = (chat.title ?? '').trim().toLowerCase()
     const cleanTitle = (stripBotChatTitlePrefix(chat.title) ?? '').toLowerCase()
-    const asked = (chat.lastAsked ?? '').toLowerCase()
     if (
       rawTitle === subjectNeedle ||
       cleanTitle === subjectNeedle ||
       rawTitle === `todo: ${subjectNeedle}` ||
       rawTitle === `focus-todo: ${subjectNeedle}` ||
-      rawTitle === `subject: ${subjectNeedle}` ||
-      asked.includes(`todo: ${subjectNeedle}`) ||
-      asked.includes(`focus-todo: ${subjectNeedle}`) ||
-      asked.includes(`subject: ${subjectNeedle}`)
+      rawTitle === `subject: ${subjectNeedle}`
     ) {
+      return 3
+    }
+    if (hasExactHeaderSubject(chat.lastAsked, subjectNeedle, bodyNeedle)) {
       return 2
     }
+    const asked = (chat.lastAsked ?? '').toLowerCase()
     if (rawTitle.includes(subjectNeedle) || cleanTitle.includes(subjectNeedle) || asked.includes(subjectNeedle)) {
       return 1
     }
@@ -415,7 +422,7 @@ export function matchNewBotChat(
   let maxScore = 0
   const scored = candidates.map((chat) => {
     const rank = subjectMatchRank(chat)
-    const bodyHit = bodyNeedle ? matchesBodyEvidence(chat.lastAsked, bodyNeedle, subjectNeedle) : false
+    const bodyHit = bodyNeedle ? matchesBodyEvidence(chat.lastAsked, bodyNeedle) : false
     const score = rank > 0 ? rank : bodyHit ? 1 : 0
     if (score > maxScore) {
       maxScore = score
