@@ -1123,9 +1123,10 @@ test('bots.list returns both local and remote bots, and botChat.send creates new
       const renameCall = calls.find((c) => c[0] === 'chat' && c[1] === 'rename')
       assert.deepEqual(renameCall, ['chat', 'rename', '--session', 'c-new-star', '--name', '排查激光振镜漂移'])
       assert.equal(sent.botChat?.title, '排查激光振镜漂移')
-      // Temp file was created with clean UTF-8 body (no ref/done-command/metadata noise) and removed in finally.
+      // Temp file was created with ONLY the note (no repeat of lifted subject, no metadata noise) and removed in finally.
       assert.equal(sendCall[sendCall.indexOf('--subject') + 1], '排查激光振镜漂移')
-      assert.equal(capturedBody, '排查激光振镜漂移\n\n补充说明：先看下温度日志')
+      assert.equal(capturedBody, '补充说明：先看下温度日志')
+      assert.ok(!capturedBody.includes('排查激光振镜漂移'))
       assert.ok(!capturedBody.includes('Todo:'))
       assert.ok(!capturedBody.includes('focus-todo done'))
       assert.ok(!capturedBody.includes('分类：'))
@@ -1163,7 +1164,8 @@ test('botChat.send handles remote bots with --on before --to, cleans temp file o
     const remoteCli: OrcaCli = async (args) => {
       calls.push([...args])
       if (args[0] === 'orchestration' && args[1] === 'send') {
-        lastBodyPath = args[args.indexOf('--body-file') + 1]
+        const bodyIdx = args.indexOf('--body-file')
+        lastBodyPath = bodyIdx >= 0 ? args[bodyIdx + 1] : ''
         if (failSend) {
           throw new Error('remote peer unreachable')
         }
@@ -1189,13 +1191,15 @@ test('botChat.send handles remote bots with --on before --to, cleans temp file o
       assert.match(res.message, /远程 Bot 副机管家.*office-laptop/)
       assert.equal(res.botChat?.server, 'office-laptop')
       assert.equal(res.botChat?.messageId, 'msg-remote-9')
-      assert.equal(existsSync(lastBodyPath), false)
+      assert.equal(lastBodyPath, '')
 
       const sendCall = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
       assert.ok(sendCall.indexOf('--on') > 0)
       assert.equal(sendCall[sendCall.indexOf('--on') + 1], 'office-laptop')
       assert.ok(sendCall.indexOf('--on') < sendCall.indexOf('--to'))
       assert.equal(sendCall[sendCall.indexOf('--to') + 1], 'bot:副机管家')
+      assert.equal(sendCall.includes('--body-file'), false)
+      assert.equal(sendCall.includes('--body'), false)
       assert.ok(!calls.some((c) => c[0] === 'bot' && c[1] === 'chats'))
 
       // Because todo ALREADY had bot: CEO bound (temporary switch), todo.bot stays CEO while botChat updates to 副机管家.
@@ -1213,17 +1217,19 @@ test('botChat.send handles remote bots with --on before --to, cleans temp file o
       assert.ok(openRemote.ok)
       assert.equal(openRemote.target, 'remote')
 
-      // 3. Failure returns { ok: false, error } and still cleans up temp body file.
+      // 3. Failure with body returns { ok: false, error } and still cleans up temp body file.
       failSend = true
       const failed = await worker.request('botChat.send', {
         todoId: 't1',
         bot: { name: '副机管家', server: 'office-laptop' },
+        note: '失败也要清理临时文件',
         openAfterSend: false
       })
       assert.equal(failed.ok, false)
       if (!failed.ok) {
         assert.match(failed.error, /remote peer unreachable/)
       }
+      assert.ok(lastBodyPath.length > 0)
       assert.equal(existsSync(lastBodyPath), false)
     } finally {
       await worker.deactivate()
@@ -1549,7 +1555,8 @@ test('botChat.send supports existing mode (--chat <chatId>, preserves title/auto
     const continueCli: OrcaCli = async (args) => {
       calls.push([...args])
       if (args[0] === 'orchestration' && args[1] === 'send') {
-        capturedBodyPath = args[args.indexOf('--body-file') + 1]
+        const bodyIdx = args.indexOf('--body-file')
+        capturedBodyPath = bodyIdx >= 0 ? args[bodyIdx + 1] : ''
         if (failClosed) {
           throw new Error('target chat c-bound-1 is closed')
         }
@@ -2085,6 +2092,219 @@ test('botChat.send strips chat: prefix on chat rename, passes --environment for 
       assert.ok(resExisting.ok)
       assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
       assert.equal(resExisting.botChat?.title, '原对话标题')
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+test('botChat.send deduplicates payload across local new, local existing, and remote bot paths', async () => {
+  await withStoreDir(async (storeDir) => {
+    const reproShort = '排查一下为什么每次在侧边栏发给小星时，我输入的一整段待办文字都会在对方聊天消息里重复出现两遍'
+    const longTask =
+      '排查现场产线激光切割机在连续运行超过四小时后出现振镜零点漂移导致切缝偏移超过允许公差的问题，并输出完整温漂分析报告与补偿建议清单'
+    const expectedLongTitle = `${longTask.slice(0, 57)}...`
+    const multiTask = '# 核对 `laser_sync` 参数\n- [ ] 检查振镜零点\n- [ ] 记录温漂曲线'
+
+    const calls: string[][] = []
+    const capturedBodies: Array<string | undefined> = []
+    const capturedPaths: Array<string | undefined> = []
+    let chatsQueryCount = 0
+
+    const dedupCli: OrcaCli = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        chatsQueryCount++
+        // Used by the local new long-task test (before -> after with two concurrent generic 待办任务 chats).
+        if (chatsQueryCount === 1) {
+          return { bot: '小星', chats: [{ id: 'c-home', title: 'Home', lastActivityAt: 100, home: true }] }
+        }
+        return {
+          bot: '小星',
+          chats: [
+            { id: 'c-home', title: 'Home', lastActivityAt: 100, home: true },
+            {
+              id: 'c-concurrent-other',
+              title: 'todo: 待办任务',
+              lastActivityAt: 999,
+              lastAsked: 'Subject: 待办任务\n\n另一条并发长任务的无关描述内容',
+              home: false
+            },
+            {
+              id: 'c-long-target',
+              title: 'todo: 待办任务',
+              lastActivityAt: 500,
+              lastAsked: `Subject: 待办任务\n\n${longTask}`,
+              home: false
+            }
+          ]
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        const bodyIdx = args.indexOf('--body-file')
+        if (bodyIdx >= 0) {
+          const p = args[bodyIdx + 1]
+          capturedPaths.push(p)
+          capturedBodies.push(await readFile(p, 'utf8'))
+        } else {
+          capturedPaths.push(undefined)
+          capturedBodies.push(undefined)
+        }
+        const to = args[args.indexOf('--to') + 1]
+        const chatArg = args[args.indexOf('--chat') + 1]
+        const subject = args[args.indexOf('--subject') + 1]
+        if (to === 'bot:副机管家' && subject === '待办任务') {
+          return { messageId: 'm-remote-long', chat: { id: 'chat:remote-long-1', title: 'todo: 待办任务' } }
+        }
+        if (chatArg === 'new' && subject === '待办任务') {
+          // Local long task omits direct chatId to exercise matchNewBotChat + bodyNeedle.
+          return { messageId: 'm-local-long' }
+        }
+        if (chatArg === 'new') {
+          return { messageId: 'm-new', chat: { id: `c-direct-${calls.length}`, title: `todo: ${subject}` } }
+        }
+        return { messageId: 'm-existing' }
+      }
+      if (args[0] === 'chat' && args[1] === 'rename') {
+        return { applied: true }
+      }
+      return {}
+    }
+
+    const initialTodos: Todo[] = [
+      { id: 't-short', text: reproShort, done: false, createdAt: 1 },
+      { id: 't-long', text: longTask, done: false, createdAt: 2 },
+      { id: 't-multi', text: multiTask, done: false, createdAt: 3 },
+      {
+        id: 't-exist-short',
+        text: reproShort,
+        done: false,
+        createdAt: 4,
+        bot: { name: '小星', id: 'b-star' },
+        botChat: { botName: '小星', botId: 'b-star', chatId: 'c-bound', title: '原对话标题', sentAt: 10 }
+      },
+      {
+        id: 't-exist-long',
+        text: longTask,
+        done: false,
+        createdAt: 5,
+        bot: { name: '小星', id: 'b-star' },
+        botChat: { botName: '小星', botId: 'b-star', chatId: 'c-bound', title: '原对话标题', sentAt: 10 }
+      }
+    ]
+    const host = mockHost({ storage: { todos: initialTodos as never } })
+    const worker = await mountWorker(
+      createWorker(dedupCli, quiet(storeDir, { chatLookupDelaysMs: [0] })),
+      { host }
+    )
+    try {
+      // 1. Local new + short single-line without note: omits --body-file and --body, no temp file written.
+      const r1 = await worker.request('botChat.send', {
+        todoId: 't-short',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(r1.ok)
+      const send1 = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.equal(send1[send1.indexOf('--subject') + 1], reproShort)
+      assert.equal(send1.includes('--body-file'), false)
+      assert.equal(send1.includes('--body'), false)
+      assert.equal(capturedPaths.at(-1), undefined)
+      assert.equal(capturedBodies.at(-1), undefined)
+
+      // 2. Local new + >60-char task: --subject 待办任务, full body in temp file (cleaned up),
+      //    matches concurrent chat via bodyNeedle, and renames chat to titleOf(todo) (decoupled from subject).
+      calls.length = 0
+      chatsQueryCount = 0
+      const r2 = await worker.request('botChat.send', {
+        todoId: 't-long',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(r2.ok)
+      assert.equal(r2.botChat?.chatId, 'c-long-target')
+      assert.equal(r2.botChat?.title, expectedLongTitle)
+      const send2 = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.equal(send2[send2.indexOf('--subject') + 1], '待办任务')
+      assert.equal(capturedBodies.at(-1), longTask)
+      assert.equal(existsSync(capturedPaths.at(-1)!), false)
+      assert.deepEqual(
+        calls.find((c) => c[0] === 'chat' && c[1] === 'rename'),
+        ['chat', 'rename', '--session', 'c-long-target', '--name', expectedLongTitle]
+      )
+
+      // 3. Local new + multi-line heading with note: subject strips `# ` (keeps backticks/underscores), body has only remaining lines + note.
+      calls.length = 0
+      const r3 = await worker.request('botChat.send', {
+        todoId: 't-multi',
+        bot: { name: '小星', id: 'b-star' },
+        note: '先看第一项',
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(r3.ok)
+      const send3 = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.equal(send3[send3.indexOf('--subject') + 1], '核对 `laser_sync` 参数')
+      assert.equal(capturedBodies.at(-1), '- [ ] 检查振镜零点\n- [ ] 记录温漂曲线\n\n补充说明：先看第一项')
+      assert.equal(existsSync(capturedPaths.at(-1)!), false)
+
+      // 4. Local existing + short no-note: omits --body-file/--body, never calls chat rename.
+      calls.length = 0
+      const r4 = await worker.request('botChat.send', {
+        todoId: 't-exist-short',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'existing',
+        targetChatId: 'c-bound',
+        openAfterSend: false
+      })
+      assert.ok(r4.ok)
+      const send4 = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.equal(send4[send4.indexOf('--chat') + 1], 'c-bound')
+      assert.equal(send4[send4.indexOf('--subject') + 1], reproShort)
+      assert.equal(send4.includes('--body-file'), false)
+      assert.equal(send4.includes('--body'), false)
+      assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
+
+      // 5. Local existing + >60-char with note: --subject 续发待办, full body + note, never calls chat rename.
+      calls.length = 0
+      const r5 = await worker.request('botChat.send', {
+        todoId: 't-exist-long',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'existing',
+        targetChatId: 'c-bound',
+        note: '附现场日志',
+        openAfterSend: false
+      })
+      assert.ok(r5.ok)
+      const send5 = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.equal(send5[send5.indexOf('--chat') + 1], 'c-bound')
+      assert.equal(send5[send5.indexOf('--subject') + 1], '续发待办')
+      assert.equal(capturedBodies.at(-1), `${longTask}\n\n补充说明：附现场日志`)
+      assert.equal(existsSync(capturedPaths.at(-1)!), false)
+      assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
+
+      // 6. Remote bot + >60-char with direct chatId: --on before --to, --subject 待办任务, renames remote chat to titleOf(todo).
+      calls.length = 0
+      const r6 = await worker.request('botChat.send', {
+        todoId: 't-long',
+        bot: { name: '副机管家', id: 'b-remote', server: 'office-laptop' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(r6.ok)
+      assert.equal(r6.opened, 'remote')
+      assert.equal(r6.botChat?.title, expectedLongTitle)
+      const send6 = calls.find((c) => c[0] === 'orchestration' && c[1] === 'send')!
+      assert.ok(send6.indexOf('--on') > 0 && send6.indexOf('--on') < send6.indexOf('--to'))
+      assert.equal(send6[send6.indexOf('--subject') + 1], '待办任务')
+      assert.equal(capturedBodies.at(-1), longTask)
+      assert.equal(existsSync(capturedPaths.at(-1)!), false)
+      assert.deepEqual(
+        calls.find((c) => c[0] === 'chat' && c[1] === 'rename'),
+        ['chat', 'rename', '--environment', 'office-laptop', '--session', 'remote-long-1', '--name', expectedLongTitle]
+      )
     } finally {
       await worker.deactivate()
     }

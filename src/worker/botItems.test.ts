@@ -3,7 +3,7 @@ import type { Todo } from '../core/types.ts'
 import type { OrcaCli } from './cli.ts'
 import {
   applyBotItems,
-  buildBotSendBody,
+  buildBotSendPayload,
   extractSendMeta,
   fetchBotChats,
   fetchBotItems,
@@ -314,50 +314,128 @@ test('parseAvailableBots returns local and remote bots with server metadata whil
   assert.deepEqual(parseLocalBots(raw).map((b) => b.name), ['CEO'])
 })
 
-test('buildBotSendBody outputs clean single/multi-line task text with zero duplication or noise, plus optional note', () => {
-  const singleLineTodo: Todo = {
-    id: 't-single',
+test('buildBotSendPayload lifts short single-line text into subject with undefined body and preserves symbols/URLs verbatim', () => {
+  // 46-char Chinese repro sample with metadata fields that must not leak into subject or body.
+  const reproText = '排查一下为什么每次在侧边栏发给小星时，我输入的一整段待办文字都会在对方聊天消息里重复出现两遍'
+  assert.equal(reproText.length, 46)
+  const reproTodo: Todo = {
+    id: 't-repro',
     ref: 'TODO-3',
-    text: '  排查激光振镜漂移  ',
+    text: `  ${reproText}  `,
     done: false,
     createdAt: 1,
     priority: 'urgent',
     tags: ['laser', 'qa'],
     due: '2026-12-31'
   }
-  const singleWithoutNote = buildBotSendBody({ todo: singleLineTodo })
-  assert.equal(singleWithoutNote, '排查激光振镜漂移')
-  assert.equal(singleWithoutNote.split('排查激光振镜漂移').length - 1, 1)
-  assert.ok(!singleWithoutNote.includes('Todo:'))
-  assert.ok(!singleWithoutNote.includes('TODO-3'))
-  assert.ok(!singleWithoutNote.includes('focus-todo done'))
-  assert.ok(!singleWithoutNote.includes('分类：'))
-  assert.ok(!singleWithoutNote.includes('优先级：'))
-  assert.ok(!singleWithoutNote.includes('标签：'))
-  assert.ok(!singleWithoutNote.includes('截止：'))
-  assert.ok(!singleWithoutNote.includes('补充说明：'))
+  assert.deepEqual(buildBotSendPayload({ todo: reproTodo, mode: 'new' }), {
+    subject: reproText,
+    body: undefined,
+    chatTitle: reproText,
+    matchNeedle: reproText
+  })
 
-  const multiLineTodo: Todo = {
+  // Preserves `_`, backticks, `*`, `~`, and URLs verbatim in subject (unlike titleOf).
+  const codeText = '检查 `src/worker_main.ts` 的 *auto_sync* 和 https://a.co/x_y'
+  assert.ok(codeText.length <= 60)
+  const codeTodo: Todo = { id: 't-code', text: codeText, done: false, createdAt: 1 }
+  const codePayload = buildBotSendPayload({ todo: codeTodo, mode: 'new' })
+  assert.equal(codePayload.subject, codeText)
+  assert.equal(codePayload.body, undefined)
+  assert.equal(codePayload.matchNeedle, codeText)
+  assert.equal(codePayload.chatTitle, '检查 src/workermain.ts 的 autosync 和 https://a.co/xy')
+
+  // Short single-line + note puts ONLY the note in body (zero repeat of task text).
+  const withNote = buildBotSendPayload({ todo: reproTodo, note: '  先看下日志  ', mode: 'new' })
+  assert.equal(withNote.subject, reproText)
+  assert.equal(withNote.body, '补充说明：先看下日志')
+  assert.equal(withNote.matchNeedle, reproText)
+
+  // Blank note is ignored so body stays undefined.
+  assert.equal(buildBotSendPayload({ todo: reproTodo, note: '   ', mode: 'existing' }).body, undefined)
+})
+
+test('buildBotSendPayload lifts multi-line heading (stripping # prefix) into subject and puts only remaining lines (+ note) in body', () => {
+  const multiTodo: Todo = {
     id: 't-multi',
     ref: 'TODO-7',
-    text: '完成激光标定\n- [ ] 检查光路\n- [ ] 记录温漂',
+    text: '## 排查 `bot_send` 重复问题\r\n- [ ] 检查 subject\r\n- [ ] 检查 body-file',
     done: false,
-    createdAt: 1,
-    priority: 'high',
-    tags: ['laser'],
-    due: '2026-12-31'
+    createdAt: 1
   }
-  const multiWithoutNote = buildBotSendBody({ todo: multiLineTodo, note: '   ' })
-  assert.equal(multiWithoutNote, '完成激光标定\n- [ ] 检查光路\n- [ ] 记录温漂')
-  assert.equal(multiWithoutNote.split('完成激光标定').length - 1, 1)
+  const withoutNote = buildBotSendPayload({ todo: multiTodo, note: '   ', mode: 'new' })
+  assert.deepEqual(withoutNote, {
+    subject: '排查 `bot_send` 重复问题',
+    body: '- [ ] 检查 subject\n- [ ] 检查 body-file',
+    chatTitle: '排查 botsend 重复问题',
+    matchNeedle: '排查 `bot_send` 重复问题'
+  })
 
-  const multiWithNote = buildBotSendBody({ todo: multiLineTodo, note: '  优先查振镜温漂  ' })
-  assert.equal(multiWithNote, '完成激光标定\n- [ ] 检查光路\n- [ ] 记录温漂\n\n补充说明：优先查振镜温漂')
-  assert.equal(multiWithNote.split('完成激光标定').length - 1, 1)
-  assert.ok(!multiWithNote.includes('Todo:'))
-  assert.ok(!multiWithNote.includes('focus-todo done'))
-  assert.ok(!multiWithNote.includes('分类：'))
-  assert.ok(!multiWithNote.includes('优先级：'))
+  const withNote = buildBotSendPayload({ todo: multiTodo, note: '  优先查单行场景  ', mode: 'new' })
+  assert.equal(withNote.subject, '排查 `bot_send` 重复问题')
+  assert.equal(withNote.body, '- [ ] 检查 subject\n- [ ] 检查 body-file\n\n补充说明：优先查单行场景')
+  assert.ok(!withNote.body.includes('排查 `bot_send` 重复问题'))
+})
+
+test('buildBotSendPayload falls back to generic subject with full body for >60-char lines, lists, quotes, code fences, and dash-prefixed text', () => {
+  // Single-line > 60 chars (new vs existing mode, with & without note), plus exact 60-char lift boundary.
+  const exact60 = '测'.repeat(60)
+  assert.equal(buildBotSendPayload({ todo: { id: 't-60', text: exact60, done: false, createdAt: 1 }, mode: 'new' }).subject, exact60)
+  assert.equal(buildBotSendPayload({ todo: { id: 't-60', text: exact60, done: false, createdAt: 1 }, mode: 'new' }).body, undefined)
+
+  const longText = '排查现场产线激光切割机在连续运行超过四小时后出现振镜零点漂移导致切缝偏移超过允许公差的问题，并输出完整温漂分析报告与补偿建议清单'
+  assert.ok(longText.length > 60)
+  const longTodo: Todo = { id: 't-long', text: longText, done: false, createdAt: 1 }
+
+  const longNew = buildBotSendPayload({ todo: longTodo, mode: 'new' })
+  assert.equal(longNew.subject, '待办任务')
+  assert.equal(longNew.body, longText)
+  assert.equal(longNew.chatTitle, `${longText.slice(0, 57)}...`)
+  assert.equal(longNew.matchNeedle, longText.slice(0, 40))
+
+  const longExisting = buildBotSendPayload({ todo: longTodo, note: '加测 3mm 铝板', mode: 'existing' })
+  assert.equal(longExisting.subject, '续发待办')
+  assert.equal(longExisting.body, `${longText}\n\n补充说明：加测 3mm 铝板`)
+  assert.equal(longExisting.chatTitle, `${longText.slice(0, 57)}...`)
+
+  // Multi-line with >60-char first line also falls back without truncating first line.
+  const longFirstMulti = `${longText}\n第二行补充细节`
+  const longMultiRes = buildBotSendPayload({
+    todo: { id: 't-long-multi', text: longFirstMulti, done: false, createdAt: 1 },
+    mode: 'new'
+  })
+  assert.equal(longMultiRes.subject, '待办任务')
+  assert.equal(longMultiRes.body, longFirstMulti)
+
+  // Structural first lines and dash-prefixed text stay intact in body.
+  const structuralSamples = [
+    '- [ ] 检查光路\n- [ ] 记录温漂',
+    '1. 拉取日志\n2. 对比基准',
+    '> 客户反馈切缝偏大 0.1mm\n需要复核参数',
+    '```ts\nconst offset = -5\n```',
+    '~~~sh\necho hi\n~~~',
+    '-5度补偿参数核对',
+    '# -5度补偿参数核对'
+  ]
+  for (const sample of structuralSamples) {
+    const res = buildBotSendPayload({
+      todo: { id: 't-struct', text: sample, done: false, createdAt: 1 },
+      mode: 'new'
+    })
+    assert.equal(res.subject, '待办任务', `expected fallback subject for: ${sample}`)
+    assert.equal(res.body, sample, `expected untouched body for: ${sample}`)
+    assert.ok(res.matchNeedle.length > 0 && res.matchNeedle.length <= 40)
+    assert.ok(!res.matchNeedle.includes('\n'))
+  }
+
+  // Empty/whitespace text falls back cleanly to Focus Todo.
+  const emptyRes = buildBotSendPayload({ todo: { id: 't-empty', text: '   ', done: false, createdAt: 1 }, mode: 'new' })
+  assert.deepEqual(emptyRes, {
+    subject: 'Focus Todo',
+    body: undefined,
+    chatTitle: 'Focus Todo',
+    matchNeedle: 'Focus Todo'
+  })
 })
 
 test('parseBotChats, extractSendMeta, and matchNewBotChat resolve new chats reliably', () => {
@@ -434,6 +512,88 @@ test('matchNewBotChat refuses blind fallback when beforeIds is unavailable, requ
     }
   ]
   assert.equal(matchNewBotChat(withAskedMatch, undefined, '排查激光振镜漂移', { sendStartedAt })?.id, 'c-asked-match')
+})
+
+test('matchNewBotChat uses bodyNeedle for generic fallback subjects (待办任务) across beforeIds present/missing and concurrent chats', () => {
+  const sendStartedAt = 30_000
+  const needle = '排查现场产线激光切割机在连续运行超过四小时后出现振镜零点漂移导致切缝偏移'
+  const before = new Set(['c-home', 'c-old'])
+
+  // 1. beforeIds present + concurrent generic chats: matches our bodyNeedle even when another generic chat is newer.
+  const concurrentChats = parseBotChats({
+    chats: [
+      { id: 'c-home', title: 'Home', lastActivityAt: 30_900, home: true },
+      { id: 'c-old', title: 'todo: 待办任务', lastActivityAt: 20_000, lastAsked: `Subject: 待办任务\n\n${needle}`, home: false },
+      {
+        id: 'c-other-concurrent',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_800,
+        lastAsked: '──── From: todo (handoff) ──── Subject: 待办任务\n\n另一条完全不同的并发长任务说明内容',
+        home: false
+      },
+      {
+        id: 'c-target',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_400,
+        lastAsked: `──── From: todo (handoff) ──── Subject: 待办任务\n\n${needle}超过公差`,
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(concurrentChats, before, '待办任务', { sendStartedAt, bodyNeedle: needle })?.id,
+    'c-target'
+  )
+
+  // 2. beforeIds present + concurrent generic chat does NOT match bodyNeedle yet -> returns undefined (no misbind).
+  const onlyOtherConcurrent = concurrentChats.filter((c) => c.id !== 'c-target')
+  assert.equal(
+    matchNewBotChat(onlyOtherConcurrent, before, '待办任务', { sendStartedAt, bodyNeedle: needle }),
+    undefined
+  )
+
+  // 3. beforeIds missing: rejects stale match (lastActivityAt < sendStartedAt - 1000) and rejects recent generic chat with wrong body.
+  const staleAndWrong = parseBotChats({
+    chats: [
+      {
+        id: 'c-stale-same-body',
+        title: 'todo: 待办任务',
+        lastActivityAt: 28_500,
+        lastAsked: `Subject: 待办任务\n\n${needle}`,
+        home: false
+      },
+      {
+        id: 'c-recent-wrong-body',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_500,
+        lastAsked: 'Subject: 待办任务\n\n别的并发任务',
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(staleAndWrong, undefined, '待办任务', { sendStartedAt, bodyNeedle: needle }),
+    undefined
+  )
+  // Without bodyNeedle, never blind-matches a generic subject when beforeIds is missing.
+  assert.equal(matchNewBotChat(staleAndWrong, undefined, '待办任务', { sendStartedAt }), undefined)
+
+  // 4. beforeIds missing + recent chat matching bodyNeedle across normalized whitespace/newlines -> hits accurately.
+  const multilineNeedle = '- [ ] 检查光路 - [ ] 记录温漂'
+  const freshMultiline = [
+    ...staleAndWrong,
+    {
+      id: 'c-fresh-multiline',
+      title: 'todo: 待办任务',
+      lastActivityAt: 29_200,
+      lastAsked: '──── From: todo (handoff) ──── Subject: 待办任务\n\n- [ ] 检查光路\n- [ ] 记录温漂',
+      home: false
+    }
+  ]
+  assert.equal(
+    matchNewBotChat(freshMultiline, undefined, '待办任务', { sendStartedAt, bodyNeedle: multilineNeedle })?.id,
+    'c-fresh-multiline'
+  )
 })
 
 test('fetchBotChats lists local bots active chats, excludes closed chats and remote bots, isolates failures, and sorts newest first', async () => {
