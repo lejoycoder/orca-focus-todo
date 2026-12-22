@@ -279,17 +279,85 @@ export function extractSendMeta(raw: unknown): { messageId?: string; chatId?: st
   }
 }
 
+const MAX_LIFTED_SUBJECT_LENGTH = 60
+const FALLBACK_NEW_SUBJECT = '待办任务'
+const FALLBACK_EXISTING_SUBJECT = '续发待办'
+const STRUCTURAL_FIRST_LINE = /^(?:[-*+](?:\s+|$)|\d+[.)](?:\s+|$)|>|```|~~~)/
+
 export interface MatchNewBotChatOptions {
   /** Timestamp (ms) right before `orchestration send`; required for safe matching when `beforeIds` is unavailable. */
   sendStartedAt?: number
+  /** Distinguishing body snippet matched against `chat.lastAsked`, required when `isGenericSubject` is true. */
+  bodyNeedle?: string
+  /** Explicit flag from `buildBotSendPayload` indicating `subject` is a synthetic generic fallback label. */
+  isGenericSubject?: boolean
+}
+
+function normalizeMatchText(text: string | undefined): string {
+  return (text ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function matchesBodyEvidence(lastAsked: string | undefined, bodyNeedle: string): boolean {
+  if (!bodyNeedle) {
+    return false
+  }
+  const normalizedAsked = normalizeMatchText(lastAsked)
+  return Boolean(normalizedAsked) && normalizedAsked.includes(bodyNeedle)
+}
+
+function hasExactHeaderSubject(lastAsked: string | undefined, subjectNeedle: string, bodyNeedle: string): boolean {
+  if (!lastAsked || !subjectNeedle) {
+    return false
+  }
+  const rawAsked = lastAsked.toLowerCase()
+  const markers = [`subject: ${subjectNeedle}`, `todo: ${subjectNeedle}`, `focus-todo: ${subjectNeedle}`]
+  for (const marker of markers) {
+    let fromIndex = 0
+    while (fromIndex < rawAsked.length) {
+      const idx = rawAsked.indexOf(marker, fromIndex)
+      if (idx < 0) {
+        break
+      }
+      fromIndex = idx + 1
+      if (idx > 0 && !/\s/.test(rawAsked[idx - 1])) {
+        continue
+      }
+      const tail = rawAsked.slice(idx + marker.length)
+      if (
+        /^\s*$/.test(tail) ||
+        /^[^\S\r\n]*[\r\n]/.test(tail) ||
+        /^\s+\[payload:/.test(tail) ||
+        /^\s+补充说明：/.test(tail)
+      ) {
+        return true
+      }
+      if (bodyNeedle && bodyNeedle !== subjectNeedle && /^\s+/.test(tail)) {
+        const normalizedTail = normalizeMatchText(tail)
+        if (
+          normalizedTail === bodyNeedle ||
+          normalizedTail.startsWith(`${bodyNeedle} `) ||
+          normalizedTail.startsWith(`${bodyNeedle}[`)
+        ) {
+          return true
+        }
+      }
+    }
+  }
+  return false
 }
 
 /**
  * Matches the newly created Bot chat after `orchestration send --chat new`.
- * - When `beforeIds` is available: prefers a newly added non-home chat matching `subject` (title or `lastAsked`),
- *   then falls back to the latest newly added non-home chat.
- * - When `beforeIds` is unavailable (`undefined`, e.g. pre-send `bot chats` failed): requires BOTH a strong
- *   subject match AND `lastActivityAt >= sendStartedAt - 1000`; never blindly falls back to an existing chat.
+ * Candidate selection is unified across `beforeIds` present/missing:
+ * - With `beforeIds`: newly added non-home chats (`!beforeIds.has(chat.id)`).
+ * - Without `beforeIds`: recent non-home chats (`lastActivityAt >= sendStartedAt` for generic subjects,
+ *   or `>= sendStartedAt - 1000` for non-generic lifted subjects).
+ * Matching rules:
+ * - When `options.isGenericSubject === true`: requires full normalized `bodyNeedle` in `chat.lastAsked` AND an
+ *   unambiguous single candidate (`matches.length === 1`); returns `undefined` on 0 or >1 matches so concurrent,
+ *   truncated, or stale chats are never misbound or wrongfully renamed.
+ * - Otherwise: ranks exact subject match (exact title or exact header subject field, 2) > loose substring/body match (1),
+ *   refuses ambiguous top-score ties, and only falls back to the latest newly added chat when `beforeIds` was reliably captured.
  */
 export function matchNewBotChat(
   chats: readonly BotChatSummary[],
@@ -297,60 +365,142 @@ export function matchNewBotChat(
   subject: string,
   options: MatchNewBotChatOptions = {}
 ): BotChatSummary | undefined {
-  const candidates = chats.filter((chat) => chat.home !== true && (!beforeIds || !beforeIds.has(chat.id)))
-  if (candidates.length === 0) {
-    return undefined
-  }
-  const needle = subject.trim().toLowerCase()
-  const byTimeDesc = (a: BotChatSummary, b: BotChatSummary) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
-  const isStrongMatch = (chat: BotChatSummary): boolean => {
-    if (!needle) {
-      return false
-    }
-    const rawTitle = (chat.title ?? '').trim().toLowerCase()
-    const cleanTitle = (stripBotChatTitlePrefix(chat.title) ?? '').toLowerCase()
-    const asked = (chat.lastAsked ?? '').toLowerCase()
-    return (
-      rawTitle === needle ||
-      cleanTitle === needle ||
-      rawTitle === `todo: ${needle}` ||
-      rawTitle === `focus-todo: ${needle}` ||
-      rawTitle === `subject: ${needle}` ||
-      rawTitle.includes(needle) ||
-      cleanTitle.includes(needle) ||
-      asked.includes(`todo: ${needle}`) ||
-      asked.includes(`focus-todo: ${needle}`) ||
-      asked.includes(`subject: ${needle}`) ||
-      asked.includes(needle)
-    )
-  }
-
-  if (beforeIds === undefined) {
+  const isGenericSubject = options.isGenericSubject === true
+  const nonHome = chats.filter((chat) => chat.home !== true)
+  let candidates: BotChatSummary[]
+  if (beforeIds !== undefined) {
+    candidates = nonHome.filter((chat) => !beforeIds.has(chat.id))
+  } else {
     const sendStartedAt = options.sendStartedAt
     if (sendStartedAt === undefined || !Number.isFinite(sendStartedAt)) {
       return undefined
     }
-    const minActivityAt = sendStartedAt - 1_000
-    const matched = candidates
-      .filter((chat) => chat.lastActivityAt !== undefined && chat.lastActivityAt >= minActivityAt && isStrongMatch(chat))
-      .sort(byTimeDesc)
-    return matched[0]
+    const minActivityAt = isGenericSubject ? sendStartedAt : sendStartedAt - 1_000
+    candidates = nonHome.filter((chat) => chat.lastActivityAt !== undefined && chat.lastActivityAt >= minActivityAt)
+  }
+  if (candidates.length === 0) {
+    return undefined
   }
 
-  if (needle) {
-    const matched = candidates.filter(isStrongMatch).sort(byTimeDesc)
-    if (matched.length > 0) {
-      return matched[0]
+  const subjectNeedle = subject.trim().toLowerCase()
+  const bodyNeedle = normalizeMatchText(options.bodyNeedle)
+  const byTimeDesc = (a: BotChatSummary, b: BotChatSummary) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
+
+  if (isGenericSubject) {
+    if (!bodyNeedle) {
+      return undefined
     }
+    const bodyMatches = candidates.filter((chat) => matchesBodyEvidence(chat.lastAsked, bodyNeedle))
+    return bodyMatches.length === 1 ? bodyMatches[0] : undefined
   }
-  return [...candidates].sort(byTimeDesc)[0]
+
+  const subjectMatchRank = (chat: BotChatSummary): number => {
+    if (!subjectNeedle) {
+      return 0
+    }
+    const rawTitle = (chat.title ?? '').trim().toLowerCase()
+    const cleanTitle = (stripBotChatTitlePrefix(chat.title) ?? '').toLowerCase()
+    const exactTitle =
+      rawTitle === subjectNeedle ||
+      cleanTitle === subjectNeedle ||
+      rawTitle === `todo: ${subjectNeedle}` ||
+      rawTitle === `focus-todo: ${subjectNeedle}` ||
+      rawTitle === `subject: ${subjectNeedle}`
+    if (exactTitle || hasExactHeaderSubject(chat.lastAsked, subjectNeedle, bodyNeedle)) {
+      return 2
+    }
+    const asked = (chat.lastAsked ?? '').toLowerCase()
+    if (rawTitle.includes(subjectNeedle) || cleanTitle.includes(subjectNeedle) || asked.includes(subjectNeedle)) {
+      return 1
+    }
+    return 0
+  }
+
+  let maxScore = 0
+  const scored = candidates.map((chat) => {
+    const rank = subjectMatchRank(chat)
+    const bodyHit = bodyNeedle ? matchesBodyEvidence(chat.lastAsked, bodyNeedle) : false
+    const score = rank > 0 ? rank : bodyHit ? 1 : 0
+    if (score > maxScore) {
+      maxScore = score
+    }
+    return { chat, score }
+  })
+
+  if (maxScore > 0) {
+    const topMatches = scored.filter((entry) => entry.score === maxScore)
+    return topMatches.length === 1 ? topMatches[0].chat : undefined
+  }
+
+  return beforeIds !== undefined ? [...candidates].sort(byTimeDesc)[0] : undefined
 }
 
-/** Builds minimal handoff message body for Scheme B one-click send to a Bot. */
-export function buildBotSendBody(input: { todo: Todo; note?: string }): string {
-  const content = input.todo.text.trim() || titleOf(input.todo)
-  const extra = input.note?.trim()
-  return extra ? `${content}\n\n补充说明：${extra}` : content
+export type BotSendMode = 'new' | 'existing'
+
+export interface BotSendPayload {
+  subject: string
+  body?: string
+  chatTitle: string
+  matchNeedle: string
+  /** True only when `subject` fell back to a generic label (`待办任务` / `续发待办`), never when lifted from user text. */
+  isGenericSubject: boolean
+}
+
+/** Removes only leading and trailing pure-whitespace lines while preserving horizontal indentation and original line endings. */
+function trimBlankLines(text: string): string {
+  if (!text.trim()) {
+    return ''
+  }
+  return text
+    .replace(/^(?:[^\S\r\n]*(?:\r\n|\r|\n))+/, '')
+    .replace(/(?:(?:\r\n|\r|\n)[^\S\r\n]*)+$/, '')
+}
+
+/**
+ * Builds de-duplicated `--subject`, optional `--body-file` content, decoupled `chatTitle`
+ * (for `chat rename` & `botChat.title`), `matchNeedle`, and explicit `isGenericSubject` for Scheme B one-click Bot send.
+ */
+export function buildBotSendPayload(input: {
+  todo: Todo
+  note?: string
+  mode: BotSendMode
+}): BotSendPayload {
+  const chatTitle = titleOf(input.todo) || 'Focus Todo'
+  const sourceText = trimBlankLines(input.todo.text) || chatTitle
+  const firstBreak = /\r\n|\r|\n/.exec(sourceText)
+  const firstLine = (firstBreak === null ? sourceText : sourceText.slice(0, firstBreak.index)).trim()
+  const restBody = firstBreak === null ? '' : trimBlankLines(sourceText.slice(firstBreak.index + firstBreak[0].length))
+  const extra = input.note?.trim() ?? ''
+
+  const candidateSubject = firstLine.replace(/^#{1,6}(?:\s+|$)/, '').trim()
+  const canLiftFirstLineToSubject =
+    candidateSubject.length > 0 &&
+    candidateSubject.length <= MAX_LIFTED_SUBJECT_LENGTH &&
+    !STRUCTURAL_FIRST_LINE.test(firstLine) &&
+    !/^-/.test(candidateSubject)
+
+  if (canLiftFirstLineToSubject) {
+    const bodyParts = [restBody, extra ? `补充说明：${extra}` : ''].filter(Boolean)
+    return {
+      subject: candidateSubject,
+      body: bodyParts.length > 0 ? bodyParts.join('\n\n') : undefined,
+      chatTitle,
+      matchNeedle: candidateSubject,
+      isGenericSubject: false
+    }
+  }
+
+  const subject = input.mode === 'existing' ? FALLBACK_EXISTING_SUBJECT : FALLBACK_NEW_SUBJECT
+  const body = extra ? `${sourceText}\n\n补充说明：${extra}` : sourceText
+  const normalizedText = body.replace(/\r\n?/g, '\n')
+  const matchNeedle = normalizedText.replace(/\s+/g, ' ').trim()
+  return {
+    subject,
+    body,
+    chatTitle,
+    matchNeedle,
+    isGenericSubject: true
+  }
 }
 
 const CLOSED_CHAT_ERROR = /closed|已关闭|not[\s_-]*found|no[\s_-]*such[\s_-]*chat|invalid[\s_-]*chat|archived/i

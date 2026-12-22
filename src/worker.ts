@@ -30,7 +30,7 @@ import { PREFS_KEY, TODOS_KEY, type BotChatLink, type Todo } from './core/types.
 import type { BotChatsCatalog, BotItemsCatalog, OrcaProject, Outcome } from './protocol.ts'
 import {
   applyBotItems,
-  buildBotSendBody,
+  buildBotSendPayload,
   extractSendMeta,
   fetchBotChats,
   fetchBotItems,
@@ -843,8 +843,11 @@ function start(
           throw new Error('当前待办尚未绑定有效对话，请切换到「另开新聊天」。')
         }
 
-        const subject = titleOf(todo) || 'Focus Todo'
-        const body = buildBotSendBody({ todo, note })
+        const payload = buildBotSendPayload({
+          todo,
+          note,
+          mode: isExistingMode ? 'existing' : 'new'
+        })
 
         // Record existing chats for local bots before creating a brand-new chat so we can diff out the new chat ID.
         let beforeIds: Set<string> | undefined
@@ -858,32 +861,34 @@ function start(
         }
 
         const sendStartedAt = Date.now()
-        const tmpFile = join(
-          tmpdir(),
-          `focus-todo-send-${sendStartedAt}-${Math.random().toString(36).slice(2, 8)}.md`
-        )
+        // Worker has no ORCA_TERMINAL_HANDLE; `--from todo` is mandatory and `--on <server>` must precede `--to`.
+        const sendArgs = [
+          'orchestration',
+          'send',
+          '--from',
+          'todo',
+          ...(server ? ['--on', server] : []),
+          '--to',
+          `bot:${cleanBot.name}`,
+          '--chat',
+          isExistingMode ? existingChatId : 'new',
+          '--type',
+          'handoff',
+          '--subject',
+          payload.subject
+        ]
+        let tmpFile: string | undefined
         let sendRaw: unknown
         try {
-          await writeFile(tmpFile, body, 'utf8')
-          // Worker has no ORCA_TERMINAL_HANDLE; `--from todo` is mandatory and `--on <server>` must precede `--to`.
-          const sendArgs = [
-            'orchestration',
-            'send',
-            '--from',
-            'todo',
-            ...(server ? ['--on', server] : []),
-            '--to',
-            `bot:${cleanBot.name}`,
-            '--chat',
-            isExistingMode ? existingChatId : 'new',
-            '--type',
-            'handoff',
-            '--subject',
-            subject,
-            '--body-file',
-            tmpFile,
-            '--full'
-          ]
+          if (payload.body !== undefined) {
+            tmpFile = join(
+              tmpdir(),
+              `focus-todo-send-${sendStartedAt}-${Math.random().toString(36).slice(2, 8)}.md`
+            )
+            await writeFile(tmpFile, payload.body, 'utf8')
+            sendArgs.push('--body-file', tmpFile)
+          }
+          sendArgs.push('--full')
           try {
             sendRaw = await cli(sendArgs, { timeoutMs: 20_000 })
           } catch (error) {
@@ -893,7 +898,9 @@ function start(
             throw error
           }
         } finally {
-          await rm(tmpFile, { force: true }).catch(() => undefined)
+          if (tmpFile) {
+            await rm(tmpFile, { force: true }).catch(() => undefined)
+          }
         }
 
         const meta = extractSendMeta(sendRaw)
@@ -911,7 +918,11 @@ function start(
             }
             try {
               const afterRaw = await cli(['bot', 'chats', '--bot', cleanBot.name], { timeoutMs: 6_000 })
-              const matched = matchNewBotChat(parseBotChats(afterRaw), beforeIds, subject, { sendStartedAt })
+              const matched = matchNewBotChat(parseBotChats(afterRaw), beforeIds, payload.subject, {
+                sendStartedAt,
+                bodyNeedle: payload.matchNeedle,
+                isGenericSubject: payload.isGenericSubject
+              })
               if (matched) {
                 chatId = matched.id
                 chatTitle = chatTitle ?? stripBotChatTitlePrefix(matched.title)
@@ -923,8 +934,8 @@ function start(
           }
         }
 
-        // Rename brand-new chats to pure `<subject>` so Orca's `<from>: ` prefix does not clutter the tab or card backlink.
-        // Never rename when continuing an existing chat (`isExistingMode`).
+        // Rename brand-new chats to pure `payload.chatTitle` so Orca's `<from>: ` prefix or fallback subject
+        // does not clutter the tab or card backlink. Never rename when continuing an existing chat (`isExistingMode`).
         if (!isExistingMode && chatId) {
           const cleanSessionId = stripChatIdPrefix(chatId)
           if (cleanSessionId) {
@@ -937,17 +948,17 @@ function start(
                   '--session',
                   cleanSessionId,
                   '--name',
-                  subject
+                  payload.chatTitle
                 ],
                 { timeoutMs: 6_000 }
               )
-              chatTitle = subject
+              chatTitle = payload.chatTitle
             } catch (error) {
               orca.log(`could not rename chat ${cleanSessionId} for ${cleanBot.name}: ${messageOf(error)}`)
             }
           }
         }
-        chatTitle = stripBotChatTitlePrefix(chatTitle)
+        chatTitle = stripBotChatTitlePrefix(payload.chatTitle) ?? stripBotChatTitlePrefix(chatTitle)
 
         let committedBotChat: BotChatLink | undefined
         if (isExistingMode) {
