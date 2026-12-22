@@ -814,9 +814,37 @@ test('matchNewBotChat uses explicit isGenericSubject + bodyNeedle evidence, reje
     }),
     undefined
   )
+  //    (c) Literal "待办任务" still untitled ("New session", exact header) vs concurrent generic-other
+  //        titled "todo: 待办任务" with longer body -> both Score 2 -> tie returns undefined (never misbinds generic-other).
+  const literalVsGenericOther = parseBotChats({
+    chats: [
+      {
+        id: 'c-literal-untitled',
+        title: 'New session',
+        lastActivityAt: 30_400,
+        lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 待办任务',
+        home: false
+      },
+      {
+        id: 'generic-other',
+        title: 'todo: 待办任务',
+        lastActivityAt: 30_800,
+        lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 待办任务 另一条超长退化待办正文',
+        home: false
+      }
+    ]
+  })
+  assert.equal(
+    matchNewBotChat(literalVsGenericOther, before, literalPayload.subject, {
+      sendStartedAt,
+      bodyNeedle: literalPayload.matchNeedle,
+      isGenericSubject: literalPayload.isGenericSubject
+    }),
+    undefined
+  )
 })
 
-test('matchNewBotChat ranks exact title (3) > exact header subject (2) > substring (1) without prefix-header ties', () => {
+test('matchNewBotChat ranks exact subject (title or exact header field, 2) > substring (1) without prefix-header ties', () => {
   const before = new Set(['c-home'])
   const sendStartedAt = 40_000
   const longerHeaderChat = {
@@ -827,7 +855,7 @@ test('matchNewBotChat ranks exact title (3) > exact header subject (2) > substri
     home: false
   }
 
-  // 1. Exact title (Score 3) uniquely beats longer header prefix substring (Score 1).
+  // 1. Exact title (Score 2) uniquely beats longer header prefix substring (Score 1).
   const exactTitleVsLonger = parseBotChats({
     chats: [
       { id: 'c-exact-title', title: 'todo: 部署 API', lastActivityAt: 40_400, home: false },
@@ -839,7 +867,7 @@ test('matchNewBotChat ranks exact title (3) > exact header subject (2) > substri
     'c-exact-title'
   )
 
-  // 2. Two exact title candidates (Score 3 tie) still return undefined for ambiguity protection.
+  // 2. Two exact title candidates (Score 2 tie) still return undefined for ambiguity protection.
   const exactTitleTie = parseBotChats({
     chats: [
       { id: 'c-tie-1', title: 'todo: 部署 API', lastActivityAt: 40_400, home: false },
@@ -898,8 +926,8 @@ test('matchNewBotChat ranks exact title (3) > exact header subject (2) > substri
     'c-hdr-body'
   )
 
-  // 4. Exact title (Score 3) beats exact header field on an untitled/other-titled chat (Score 2).
-  const titleBeatsHeader = parseBotChats({
+  // 4. Concurrent exact title and exact header field for the same subject both score 2 -> ambiguity protection returns undefined.
+  const titleTiesHeader = parseBotChats({
     chats: [
       { id: 'c-exact-title', title: 'todo: 部署 API', lastActivityAt: 40_400, home: false },
       {
@@ -911,7 +939,7 @@ test('matchNewBotChat ranks exact title (3) > exact header subject (2) > substri
       }
     ]
   })
-  assert.equal(matchNewBotChat(titleBeatsHeader, before, '部署 API', { sendStartedAt })?.id, 'c-exact-title')
+  assert.equal(matchNewBotChat(titleTiesHeader, before, '部署 API', { sendStartedAt }), undefined)
 
   // 5. Two exact header candidates (Score 2 tie) return undefined for ambiguity protection.
   const headerTie = parseBotChats({

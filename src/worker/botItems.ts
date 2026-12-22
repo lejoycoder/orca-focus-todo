@@ -356,8 +356,8 @@ function hasExactHeaderSubject(lastAsked: string | undefined, subjectNeedle: str
  * - When `options.isGenericSubject === true`: requires full normalized `bodyNeedle` in `chat.lastAsked` AND an
  *   unambiguous single candidate (`matches.length === 1`); returns `undefined` on 0 or >1 matches so concurrent,
  *   truncated, or stale chats are never misbound or wrongfully renamed.
- * - Otherwise: ranks exact title (3) > exact header subject field (2) > loose substring/body match (1), refuses
- *   ambiguous top-score ties, and only falls back to the latest newly added chat when `beforeIds` was reliably captured.
+ * - Otherwise: ranks exact subject match (exact title or exact header subject field, 2) > loose substring/body match (1),
+ *   refuses ambiguous top-score ties, and only falls back to the latest newly added chat when `beforeIds` was reliably captured.
  */
 export function matchNewBotChat(
   chats: readonly BotChatSummary[],
@@ -400,16 +400,13 @@ export function matchNewBotChat(
     }
     const rawTitle = (chat.title ?? '').trim().toLowerCase()
     const cleanTitle = (stripBotChatTitlePrefix(chat.title) ?? '').toLowerCase()
-    if (
+    const exactTitle =
       rawTitle === subjectNeedle ||
       cleanTitle === subjectNeedle ||
       rawTitle === `todo: ${subjectNeedle}` ||
       rawTitle === `focus-todo: ${subjectNeedle}` ||
       rawTitle === `subject: ${subjectNeedle}`
-    ) {
-      return 3
-    }
-    if (hasExactHeaderSubject(chat.lastAsked, subjectNeedle, bodyNeedle)) {
+    if (exactTitle || hasExactHeaderSubject(chat.lastAsked, subjectNeedle, bodyNeedle)) {
       return 2
     }
     const asked = (chat.lastAsked ?? '').toLowerCase()

@@ -2554,3 +2554,69 @@ test('botChat.send refuses truncated-prefix-only generic chats on early poll, wa
     }
   })
 })
+
+test('botChat.send refuses binding and renaming generic-other when literal 待办任务 ties with an untitled exact-header session', async () => {
+  await withStoreDir(async (storeDir) => {
+    const calls: string[][] = []
+    let chatListCall = 0
+
+    const raceCli: OrcaCli = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'bot' && args[1] === 'chats' && args[2] === '--bot') {
+        chatListCall++
+        if (chatListCall === 1) {
+          return { bot: '小星', chats: [{ id: 'c-home', title: 'Home', lastActivityAt: 100, home: true }] }
+        }
+        return {
+          bot: '小星',
+          chats: [
+            { id: 'c-home', title: 'Home', lastActivityAt: 100, home: true },
+            {
+              id: 'c-literal-untitled',
+              title: 'New session',
+              lastActivityAt: Date.now() + 50,
+              lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 待办任务',
+              home: false
+            },
+            {
+              id: 'generic-other',
+              title: 'todo: 待办任务',
+              lastActivityAt: Date.now() + 100,
+              lastAsked: '──── From: TODO (todo) (handoff) ──── Subject: 待办任务 另一条超长退化待办正文',
+              home: false
+            }
+          ]
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return { messageId: 'msg-literal-race' }
+      }
+      if (args[0] === 'chat' && args[1] === 'rename') {
+        return { applied: true }
+      }
+      return {}
+    }
+
+    const initialTodos: Todo[] = [{ id: 't-literal-race', text: '待办任务', done: false, createdAt: 1 }]
+    const host = mockHost({ storage: { todos: initialTodos as never } })
+    const worker = await mountWorker(
+      createWorker(raceCli, quiet(storeDir, { chatLookupDelaysMs: [0] })),
+      { host }
+    )
+    try {
+      const res = await worker.request('botChat.send', {
+        todoId: 't-literal-race',
+        bot: { name: '小星', id: 'b-star' },
+        mode: 'new',
+        openAfterSend: false
+      })
+      assert.ok(res.ok)
+      assert.equal(res.botChat?.chatId, undefined)
+      assert.equal(calls.some((c) => c[0] === 'chat' && c[1] === 'rename'), false)
+      const disk = await readStoreFile(storeDir)
+      assert.equal(disk?.todos[0].botChat?.chatId, undefined)
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
