@@ -29,7 +29,7 @@ This runs strict TypeScript type-checking (via isolated temp typings), `orca plu
   - `orca bot chats open <chatId> --bot <name> --focus --json` — shared two-phase direct jump (after activating the Bot's Home folder workspace via `workspace.open`) used by `botItems.open`, `botChat.open`, and `botChat.send`.
 - **Category & Bot model**: Reuse `Todo.list` and `Prefs.lists` as mutually exclusive top-level categories (never delete `DEFAULT_LIST`; deleting other categories safely moves their tasks back to `DEFAULT_LIST`). `Todo.bot` binds a local or remote Bot; `Todo.botChat` stores the clickable Bot chat link created by manual binding or Scheme B send alongside `Todo.botItem`; legacy `Todo.project` is preserved in `store.json` for backward compatibility without surfacing in the UI. `#tags` are cross-category labels.
 - **Minimal scope & clean boundaries**: Keep Obsidian vault sync, terminal coding-agent dispatch, `inbox.md` polling, and `~/.agents/skills` / `~/.claude/skills` file writes out of this plugin.
-- **GitHub hosting**: This repository is hosted on GitHub (`lejoycoder/orca-focus-todo`). Work on a feature branch and open PRs via `gh pr create`; never push directly to `main`.
+- **GitHub hosting**: This repository is hosted on GitHub (`lejoycoder/orca-focus-todo`).
 
 ## Module map
 
